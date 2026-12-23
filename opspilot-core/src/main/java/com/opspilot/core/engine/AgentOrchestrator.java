@@ -17,7 +17,9 @@ import com.opspilot.core.guardrail.ApprovalDecisionRequest;
 import com.opspilot.core.guardrail.ApprovalService;
 import com.opspilot.core.guardrail.IdempotencyAndLockService;
 import com.opspilot.core.guardrail.ToolArgumentValidator;
+import com.opspilot.core.llm.DynamicByokLlmClient;
 import com.opspilot.core.llm.LlmClient;
+import com.opspilot.core.llm.LlmOverride;
 import com.opspilot.core.llm.LlmResponse;
 import com.opspilot.core.memory.LayeredMemoryService;
 import com.opspilot.core.observability.AgentTraceService;
@@ -60,6 +62,7 @@ public class AgentOrchestrator {
     private static final Duration IDEMPOTENCY_TTL = Duration.ofHours(24);
 
     private final LlmClient llmClient;
+    private final DynamicByokLlmClient byokLlmClient;
     private final OpsToolRegistry toolRegistry;
     private final SimulatedIncidentStore incidentStore;
     private final HybridToolRouter toolRouter;
@@ -76,9 +79,12 @@ public class AgentOrchestrator {
     private final Map<String, GraphState> runs = new ConcurrentHashMap<>();
     private final Map<String, List<ToolDescriptor>> runRoutedTools = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> runSeenCalls = new ConcurrentHashMap<>();
+    // Transient per-run BYOK credentials (never persisted to DB/checkpoints/logs, cleared on completion/error)
+    private final Map<String, LlmOverride> runLlmOverrides = new ConcurrentHashMap<>();
 
     public AgentOrchestrator(
             LlmClient llmClient,
+            DynamicByokLlmClient byokLlmClient,
             OpsToolRegistry toolRegistry,
             SimulatedIncidentStore incidentStore,
             HybridToolRouter toolRouter,
@@ -93,6 +99,7 @@ public class AgentOrchestrator {
             SseEventHub eventHub
     ) {
         this.llmClient = llmClient;
+        this.byokLlmClient = byokLlmClient;
         this.toolRegistry = toolRegistry;
         this.incidentStore = incidentStore;
         this.toolRouter = toolRouter;
@@ -108,6 +115,10 @@ public class AgentOrchestrator {
     }
 
     public GraphState startRun(String incidentId, String customAlertMessage) {
+        return startRun(incidentId, customAlertMessage, null);
+    }
+
+    public GraphState startRun(String incidentId, String customAlertMessage, LlmOverride llmOverride) {
         String runId = "run-" + UUID.randomUUID().toString().substring(0, 8);
         Optional<IncidentScenario> scenarioOpt = incidentStore.findById(incidentId);
 
@@ -120,6 +131,9 @@ public class AgentOrchestrator {
         state.addMessage("user", alertMessage);
         runs.put(runId, state);
         runSeenCalls.put(runId, ConcurrentHashMap.newKeySet());
+        if (llmOverride != null && llmOverride.isValid()) {
+            runLlmOverrides.put(runId, llmOverride);
+        }
         runStateRepository.upsertRun(state);
 
         virtualExecutor.submit(() -> executeInitial(state));
@@ -133,11 +147,13 @@ public class AgentOrchestrator {
             traceService.startTrace(runId);
             approvalService.saveCheckpoint(state, "init");
 
+            LlmOverride override = runLlmOverrides.get(runId);
+            String activeLlmMode = override != null ? "byok(" + override.model() + ")" : llmClient.mode();
             eventHub.publish(runId, AgentEventType.RUN_STARTED, "init", Map.of(
                     "incidentId", state.getIncidentId() == null ? "" : state.getIncidentId(),
                     "serviceName", state.getServiceName() == null ? "" : state.getServiceName(),
                     "alertMessage", state.getAlertMessage(),
-                    "llmMode", llmClient.mode(),
+                    "llmMode", activeLlmMode,
                     "lockBackend", lockService.backendMode(),
                     "persistenceBackend", runStateRepository.backendMode(),
                     "streamBackend", eventHub.backendMode(),
@@ -352,6 +368,7 @@ public class AgentOrchestrator {
             if (response.finalAnswer()) {
                 state.setFinalReport(response.content());
                 state.setStatus(RunStatus.COMPLETED);
+                runLlmOverrides.remove(runId);
                 approvalService.saveCheckpoint(state, "end");
                 traceService.updateTraceTotals(state);
                 try {
@@ -479,9 +496,13 @@ public class AgentOrchestrator {
 
     private LlmResponse callLlmWithRetry(GraphState state, List<ToolDescriptor> routedTools) {
         int maxRetries = Math.max(0, guardrailProperties.getMaxLlmRetries());
+        LlmOverride override = runLlmOverrides.get(state.getRunId());
         RuntimeException last = null;
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
             try {
+                if (override != null && override.isValid()) {
+                    return byokLlmClient.planNext(state, routedTools, override);
+                }
                 return llmClient.planNext(state, routedTools);
             } catch (RuntimeException ex) {
                 last = ex;
@@ -560,6 +581,7 @@ public class AgentOrchestrator {
 
     private void failRun(GraphState state, Exception ex) {
         log.error("Agent run failed: runId={}", state.getRunId(), ex);
+        runLlmOverrides.remove(state.getRunId());
         state.setStatus(RunStatus.FAILED);
         state.setErrorMessage(ex.getMessage());
         try {

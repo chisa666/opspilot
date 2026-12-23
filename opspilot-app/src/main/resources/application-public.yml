@@ -1,0 +1,18 @@
+# Public online demo profile: single-container safe mode.
+# Visitors bring their own OpenAI-compatible API key via the Web Console (BYOK).
+# Chaos injection and SSRF to private/local hosts are strictly blocked.
+opspilot:
+  public-demo: true
+  llm:
+    mode: mock
+    disable-thinking: true
+  telemetry:
+    mode: simulated
+  sandbox:
+    mode: local
+  redis:
+    enabled: false
+
+management:
+  tracing:
+    enabled: false

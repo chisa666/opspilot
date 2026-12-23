@@ -16,7 +16,9 @@ import com.opspilot.core.guardrail.IdempotencyAndLockService;
 import com.opspilot.core.live.AlertmanagerWebhookPayload;
 import com.opspilot.core.live.ChaosLabService;
 import com.opspilot.core.live.OpsTargetProperties;
+import com.opspilot.core.llm.DynamicByokLlmClient;
 import com.opspilot.core.llm.LlmClient;
+import com.opspilot.core.llm.LlmOverride;
 import com.opspilot.core.memory.LayeredMemoryService;
 import com.opspilot.core.memory.MemoryUpsertResult;
 import com.opspilot.core.observability.AgentTraceService;
@@ -70,10 +72,12 @@ public class OpsPilotController {
     private final DefaultEvalRunner evalRunner;
     private final SseEventHub eventHub;
     private final LlmClient llmClient;
+    private final DynamicByokLlmClient byokLlmClient;
     private final SandboxExecutor sandboxExecutor;
     private final ChaosLabService chaosLabService;
     private final OpsTargetProperties targetProperties;
     private final String telemetryMode;
+    private final boolean publicDemo;
 
     public OpsPilotController(
             AgentOrchestrator orchestrator,
@@ -89,10 +93,12 @@ public class OpsPilotController {
             DefaultEvalRunner evalRunner,
             SseEventHub eventHub,
             LlmClient llmClient,
+            DynamicByokLlmClient byokLlmClient,
             SandboxExecutor sandboxExecutor,
             ChaosLabService chaosLabService,
             OpsTargetProperties targetProperties,
-            @Value("${opspilot.telemetry.mode:simulated}") String telemetryMode
+            @Value("${opspilot.telemetry.mode:simulated}") String telemetryMode,
+            @Value("${opspilot.public-demo:false}") boolean publicDemo
     ) {
         this.orchestrator = orchestrator;
         this.incidentStore = incidentStore;
@@ -107,10 +113,12 @@ public class OpsPilotController {
         this.evalRunner = evalRunner;
         this.eventHub = eventHub;
         this.llmClient = llmClient;
+        this.byokLlmClient = byokLlmClient;
         this.sandboxExecutor = sandboxExecutor;
         this.chaosLabService = chaosLabService;
         this.targetProperties = targetProperties;
         this.telemetryMode = telemetryMode;
+        this.publicDemo = publicDemo;
     }
 
     @GetMapping("/health")
@@ -120,6 +128,7 @@ public class OpsPilotController {
                 Map.entry("app", "OpsPilot"),
                 Map.entry("llmMode", llmClient.mode()),
                 Map.entry("telemetryMode", telemetryMode),
+                Map.entry("publicDemo", publicDemo),
                 Map.entry("sandboxMode", sandboxExecutor.mode()),
                 Map.entry("lockBackend", lockService.backendMode()),
                 Map.entry("persistenceBackend", runStateRepository.backendMode()),
@@ -156,15 +165,36 @@ public class OpsPilotController {
     }
 
     @PostMapping("/runs")
-    public ResponseEntity<Map<String, Object>> startRun(@RequestBody(required = false) StartRunRequest request) {
+    public ResponseEntity<Map<String, Object>> startRun(
+            @RequestBody(required = false) StartRunRequest request,
+            @RequestHeader(value = "X-LLM-Base-Url", required = false) String byokBaseUrl,
+            @RequestHeader(value = "X-LLM-Api-Key", required = false) String byokApiKey,
+            @RequestHeader(value = "X-LLM-Model", required = false) String byokModel
+    ) {
         String incidentId = request == null ? "INC-001" : request.incidentId();
         String alertMessage = request == null ? null : request.alertMessage();
-        GraphState state = orchestrator.startRun(incidentId, alertMessage);
+        LlmOverride override = buildOverride(byokBaseUrl, byokApiKey, byokModel);
+        GraphState state = orchestrator.startRun(incidentId, alertMessage, override);
         return ResponseEntity.accepted().body(Map.of(
                 "runId", state.getRunId(),
                 "incidentId", state.getIncidentId() == null ? "" : state.getIncidentId(),
-                "status", state.getStatus().name()
+                "status", state.getStatus().name(),
+                "llmMode", override != null ? "byok(" + override.model() + ")" : llmClient.mode()
         ));
+    }
+
+    @PostMapping("/llm/test-connection")
+    public ResponseEntity<Map<String, Object>> testByokConnection(@RequestBody(required = false) ByokTestRequest request) {
+        LlmOverride override = request == null ? null : new LlmOverride(request.baseUrl(), request.apiKey(), request.model());
+        Map<String, Object> result = byokLlmClient.testConnection(override);
+        return ResponseEntity.ok(result);
+    }
+
+    private LlmOverride buildOverride(String baseUrl, String apiKey, String model) {
+        if (baseUrl == null || baseUrl.isBlank() || model == null || model.isBlank()) {
+            return null;
+        }
+        return new LlmOverride(baseUrl.trim(), apiKey == null ? "" : apiKey.trim(), model.trim());
     }
 
     @GetMapping("/runs/{runId}")
@@ -365,7 +395,11 @@ public class OpsPilotController {
     }
 
     @PostMapping("/chaos/pg-slow-query")
-    public Map<String, Object> injectPgSlowQuery(@RequestBody(required = false) Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> injectPgSlowQuery(@RequestBody(required = false) Map<String, Object> body) {
+        if (publicDemo) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("injected", false, "reason", "公网演示模式已禁用故障注入"));
+        }
         int seconds = 45;
         if (body != null && body.get("durationSeconds") != null) {
             try {
@@ -373,11 +407,15 @@ public class OpsPilotController {
             } catch (NumberFormatException ignored) {
             }
         }
-        return chaosLabService.injectPgSlowQuery(seconds);
+        return ResponseEntity.ok(chaosLabService.injectPgSlowQuery(seconds));
     }
 
     @PostMapping("/chaos/redis-big-keys")
-    public Map<String, Object> injectRedisBigKeys(@RequestBody(required = false) Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> injectRedisBigKeys(@RequestBody(required = false) Map<String, Object> body) {
+        if (publicDemo) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("injected", false, "reason", "公网演示模式已禁用故障注入"));
+        }
         int count = 5;
         int sizeKb = 32;
         if (body != null) {
@@ -388,10 +426,13 @@ public class OpsPilotController {
                 try { sizeKb = Integer.parseInt(String.valueOf(body.get("sizeKb"))); } catch (NumberFormatException ignored) {}
             }
         }
-        return chaosLabService.injectRedisBigKeys(count, sizeKb);
+        return ResponseEntity.ok(chaosLabService.injectRedisBigKeys(count, sizeKb));
     }
 
     public record StartRunRequest(String incidentId, String alertMessage) {
+    }
+
+    public record ByokTestRequest(String baseUrl, String apiKey, String model) {
     }
 
     public record CreateMemoryRequest(

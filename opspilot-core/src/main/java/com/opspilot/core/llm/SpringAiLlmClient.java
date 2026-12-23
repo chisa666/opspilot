@@ -55,6 +55,25 @@ public class SpringAiLlmClient implements LlmClient {
 
     @Override
     public LlmResponse planNext(GraphState state, List<ToolDescriptor> availableTools) {
+        String promptText = buildPromptText(state, availableTools, contextCompressor, disableThinking);
+        ChatResponse response = chatModel.call(new Prompt(promptText));
+        String raw = response.getResult().getOutput().getText();
+        int promptTokens = 0;
+        int completionTokens = 0;
+        if (response.getMetadata() != null && response.getMetadata().getUsage() != null) {
+            promptTokens = safeInt(response.getMetadata().getUsage().getPromptTokens());
+            completionTokens = safeInt(response.getMetadata().getUsage().getCompletionTokens());
+        }
+
+        return parseResponse(objectMapper, raw, promptTokens, completionTokens);
+    }
+
+    public static String buildPromptText(
+            GraphState state,
+            List<ToolDescriptor> availableTools,
+            ContextCompressor contextCompressor,
+            boolean disableThinking
+    ) {
         String toolCatalog = availableTools.stream()
                 .map(t -> "- " + t.name() + " [" + t.riskLevel() + "]: " + t.description() + " params=" + t.parameters())
                 .collect(Collectors.joining("\n"));
@@ -83,7 +102,7 @@ public class SpringAiLlmClient implements LlmClient {
         String observations = obsBuilder.length() == 0 ? "(暂无，尚未调用任何工具)" : obsBuilder.toString().trim();
 
         String noThinkPrefix = disableThinking ? "/no_think\n" : "";
-        String promptText = """
+        return """
                 %s你是生产级微服务故障排查专家 OpsPilot。
                 你必须严格只输出一个合法 JSON 对象，不要包含 Markdown 代码块、不要输出额外解释文字。
 
@@ -118,17 +137,6 @@ public class SpringAiLlmClient implements LlmClient {
                 toolCatalog,
                 observations
         );
-
-        ChatResponse response = chatModel.call(new Prompt(promptText));
-        String raw = response.getResult().getOutput().getText();
-        int promptTokens = 0;
-        int completionTokens = 0;
-        if (response.getMetadata() != null && response.getMetadata().getUsage() != null) {
-            promptTokens = safeInt(response.getMetadata().getUsage().getPromptTokens());
-            completionTokens = safeInt(response.getMetadata().getUsage().getCompletionTokens());
-        }
-
-        return parseResponse(objectMapper, raw, promptTokens, completionTokens);
     }
 
     public static LlmResponse parseResponse(ObjectMapper mapper, String raw, int promptTokens, int completionTokens) {
