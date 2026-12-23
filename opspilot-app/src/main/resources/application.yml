@@ -35,7 +35,14 @@ spring:
           model: ${OPENAI_MODEL:gpt-4o-mini}
     mcp:
       server:
-        enabled: false
+        enabled: true
+        protocol: STATELESS
+        name: opspilot-mcp-server
+        version: 1.0.0
+        type: SYNC
+        instructions: "OpsPilot SRE read-only diagnostics MCP server (PostgreSQL, Redis, JVM, Docker, Git). High-risk write operations require HITL approval via OpsPilot console."
+        streamable-http:
+          mcp-endpoint: /mcp
 
 management:
   endpoints:

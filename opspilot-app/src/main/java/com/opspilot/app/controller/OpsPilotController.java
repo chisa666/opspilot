@@ -9,6 +9,8 @@ import com.opspilot.common.model.IncidentMemory;
 import com.opspilot.common.model.IncidentScenario;
 import com.opspilot.common.model.RunSummary;
 import com.opspilot.common.model.ToolDescriptor;
+import com.opspilot.common.model.ToolExecutionResult;
+import com.opspilot.common.model.ToolRiskLevel;
 import com.opspilot.core.engine.AgentOrchestrator;
 import com.opspilot.core.guardrail.ApprovalDecisionRequest;
 import com.opspilot.core.guardrail.ApprovalService;
@@ -33,6 +35,8 @@ import com.opspilot.eval.replay.RecordedTrajectory;
 import com.opspilot.eval.replay.ReplayReport;
 import com.opspilot.eval.replay.RunTrajectoryRecorder;
 import com.opspilot.mcp.scenario.SimulatedIncidentStore;
+import com.opspilot.mcp.server.McpOpsToolBridge;
+import com.opspilot.mcp.tool.OpsTool;
 import com.opspilot.mcp.tool.OpsToolRegistry;
 import com.opspilot.sandbox.SandboxExecutor;
 import com.opspilot.sandbox.SandboxRequest;
@@ -55,6 +59,8 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api")
@@ -136,6 +142,10 @@ public class OpsPilotController {
                 Map.entry("memoryBackend", memoryService.backendMode()),
                 Map.entry("streamBackend", eventHub.backendMode()),
                 Map.entry("toolCount", toolRegistry.size()),
+                Map.entry("mcpEnabled", true),
+                Map.entry("mcpEndpoint", "/mcp"),
+                Map.entry("mcpProtocol", "STATELESS"),
+                Map.entry("mcpToolCount", McpOpsToolBridge.EXPOSED_MCP_TOOLS.size()),
                 Map.entry("scenarioCount", incidentStore.findAll().size()),
                 Map.entry("javaVersion", System.getProperty("java.version")),
                 Map.entry("virtualThreadsEnabled", true)
@@ -150,6 +160,44 @@ public class OpsPilotController {
     @GetMapping("/tools")
     public Collection<ToolDescriptor> listTools() {
         return toolRegistry.listDescriptors();
+    }
+
+    @GetMapping("/mcp/status")
+    public Map<String, Object> mcpStatus() {
+        return Map.of(
+                "enabled", true,
+                "protocol", "STATELESS",
+                "endpoint", "/mcp",
+                "serverName", "opspilot-mcp-server",
+                "exposedToolCount", McpOpsToolBridge.EXPOSED_MCP_TOOLS.size(),
+                "exposedTools", McpOpsToolBridge.EXPOSED_MCP_TOOLS,
+                "clientConfig", Map.of(
+                        "mcpServers", Map.of(
+                                "opspilot", Map.of("url", "http://localhost:8080/mcp")
+                        )
+                )
+        );
+    }
+
+    @PostMapping("/tools/{toolName}/test")
+    public ResponseEntity<ToolExecutionResult> testReadOnlyTool(
+            @PathVariable String toolName,
+            @RequestBody(required = false) Map<String, Object> arguments
+    ) {
+        Optional<OpsTool> toolOpt = toolRegistry.findByName(toolName);
+        if (toolOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(ToolExecutionResult.fail("try-notfound", toolName, "未找到工具：" + toolName, 0));
+        }
+        OpsTool tool = toolOpt.get();
+        if (tool.descriptor().riskLevel() != ToolRiskLevel.READ_ONLY) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ToolExecutionResult.fail("try-blocked", toolName,
+                            "安全护栏：试运行台仅允许执行只读工具，写操作必须通过排障流程人工审批（HITL）", 0));
+        }
+        String callId = "try-" + UUID.randomUUID().toString().substring(0, 8);
+        ToolExecutionResult result = tool.execute(callId, arguments == null ? Map.of() : arguments);
+        return ResponseEntity.ok(result);
     }
 
     @GetMapping("/tools/route")

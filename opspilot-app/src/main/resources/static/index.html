@@ -820,6 +820,73 @@
     .key-input-wrap { display: flex; gap: 6px; }
     .form-row-2 { display: grid; grid-template-columns: 1fr 160px; gap: 12px; }
 
+    /* MCP Status Bar & Tool Try-It Playground */
+    .mcp-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+      padding: 14px 16px;
+    }
+    .mcp-bar-title { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .mcp-bar-sub { font-size: 12px; color: var(--text-secondary); margin-top: 3px; }
+    .mcp-badge {
+      font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 5px;
+      background: var(--accent-soft); color: var(--accent); letter-spacing: 0.02em;
+    }
+    .tool-footer-row {
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .tool-try-input {
+      flex: 1;
+      min-width: 160px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      font-family: var(--mono);
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text);
+      outline: none;
+    }
+    .tool-try-result {
+      margin-top: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      overflow: hidden;
+    }
+    .tool-try-head {
+      padding: 6px 10px;
+      font-size: 11.5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tool-try-head.ok { color: var(--green); }
+    .tool-try-head.err { color: var(--red); }
+    .tool-try-result pre {
+      margin: 0;
+      padding: 9px 10px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+      max-height: 210px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: var(--text-secondary);
+    }
+
     @media (max-width: 900px) {
       .sidebar { display: none; }
       .suggest-grid, .tool-grid, .kpi-grid { grid-template-columns: 1fr; }
@@ -919,6 +986,21 @@
         <div class="page-header">
           <h1>MCP 工具目录</h1>
           <p>按只读诊断、低风险协同、高危变更三级治理。支持 BM25 + 1536d 向量 + RRF 动态路由。</p>
+        </div>
+        <div class="card mcp-bar">
+          <div>
+            <div class="mcp-bar-title">
+              <span class="dot ok"></span>
+              <span id="mcpBarTitle">标准 MCP 协议 · POST /mcp (Streamable HTTP)</span>
+              <span class="mcp-badge" id="mcpCountBadge">15 MCP</span>
+            </div>
+            <div class="mcp-bar-sub" id="mcpBarSub">已暴露全部真实只读诊断工具（PG / Redis / JVM / Docker / Git）；高危写工具严格隔离在 HITL 审批流。</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-outline btn-sm" id="copyMcpCfgBtn">复制客户端配置</button>
+            <button class="btn btn-primary btn-sm" id="mcpSelfCheckBtn">⚡ 一键 MCP 协议自检</button>
+          </div>
+          <div id="mcpSelfCheckResult" class="status-banner" style="width:100%;margin-top:4px;"></div>
         </div>
         <div class="search-row">
           <input class="input" id="toolSearch" type="text" placeholder="搜索工具名、分类或描述..." />
@@ -1057,6 +1139,9 @@
     let healthInfo = null;
     let allTools = [];
     let routedSet = new Set();
+    let mcpExposedSet = new Set();
+    let mcpStatusInfo = null;
+    const toolTryResults = {};
     let scenarios = [];
     let activeSource = null;
     let currentRunId = null;
@@ -1223,14 +1308,23 @@
       const savedTheme = localStorage.getItem(THEME_KEY) || 'light';
       applyTheme(savedTheme);
 
-      const [health, tools, scList] = await Promise.all([
+      const [health, tools, scList, mcpStatus] = await Promise.all([
         fetch('/api/health').then(r => r.json()),
         fetch('/api/tools').then(r => r.json()),
-        fetch('/api/scenarios').then(r => r.json())
+        fetch('/api/scenarios').then(r => r.json()),
+        fetch('/api/mcp/status').then(r => r.json()).catch(() => null)
       ]);
       healthInfo = health;
       allTools = tools;
       scenarios = scList;
+      if (mcpStatus) {
+        mcpStatusInfo = mcpStatus;
+        mcpExposedSet = new Set(mcpStatus.exposedTools || []);
+        const badge = document.getElementById('mcpCountBadge');
+        if (badge) badge.textContent = `${mcpStatus.exposedToolCount || mcpExposedSet.size} MCP`;
+        const title = document.getElementById('mcpBarTitle');
+        if (title) title.textContent = `标准 MCP 协议 · POST ${mcpStatus.endpoint || '/mcp'} (${mcpStatus.protocol || 'STATELESS'})`;
+      }
 
       const envPill = document.getElementById('envPill');
       if (health.publicDemo) {
@@ -1449,23 +1543,119 @@
       openStream(resp.runId);
     }
 
+    function parseMcpResponseText(raw, contentType) {
+      if ((contentType || '').includes('text/event-stream') || /^\s*(event:|data:)/m.test(raw)) {
+        const lines = raw.split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 0; i--) {
+          if (lines[i].startsWith('data:')) {
+            const payload = lines[i].slice(5).trim();
+            if (payload) return JSON.parse(payload);
+          }
+        }
+      }
+      return JSON.parse(raw);
+    }
+
+    async function callMcpJsonRpc(method, params, id) {
+      const resp = await fetch('/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json, text/event-stream'
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method, params: params || {} })
+      });
+      const text = await resp.text();
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}: ${text.slice(0, 160)}`);
+      }
+      return parseMcpResponseText(text, resp.headers.get('content-type'));
+    }
+
     function renderTools() {
       const q = (document.getElementById('toolSearch').value || '').trim().toLowerCase();
       const grid = document.getElementById('toolGrid');
       grid.innerHTML = '';
       for (const t of allTools) {
         if (q && !(t.name.toLowerCase().includes(q) || t.category.toLowerCase().includes(q) || t.description.toLowerCase().includes(q))) continue;
+        const isReadOnly = t.riskLevel === 'READ_ONLY';
+        const isMcp = mcpExposedSet.has(t.name);
         const dotCls = t.riskLevel === 'HIGH_RISK_WRITE' ? 'risk' : (t.riskLevel === 'LOW_RISK_WRITE' ? 'warn' : 'ok');
         const label = t.riskLevel === 'HIGH_RISK_WRITE' ? '高危需审批' : (t.riskLevel === 'LOW_RISK_WRITE' ? '低风险' : '只读');
+        const tr = toolTryResults[t.name];
+
+        let footerHtml = '';
+        if (isReadOnly) {
+          const extraInput = t.name === 'explain_sql_plan'
+            ? `<input class="tool-try-input" data-sql-input="1" type="text" value="SELECT COUNT(*) FROM agent_runs" placeholder="输入只读 SELECT SQL..." />`
+            : (t.name === 'query_error_logs'
+              ? `<input class="tool-try-input" data-svc-input="1" type="text" value="postgres" placeholder="容器名 postgres/redis" />`
+              : `<span style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(t.category || '')}</span>`);
+          footerHtml = `
+            <div class="tool-footer-row">
+              ${extraInput}
+              <button class="btn btn-outline btn-sm" data-try-btn="1" style="flex-shrink:0;">▶ 试运行</button>
+            </div>
+          `;
+        } else {
+          footerHtml = `
+            <div class="tool-footer-row">
+              <span style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(t.category || '')}</span>
+              <span class="kind-badge ${t.riskLevel === 'HIGH_RISK_WRITE' ? 'relay' : ''}">${t.riskLevel === 'HIGH_RISK_WRITE' ? '需审批 · 已隔离' : '写操作 · 已隔离'}</span>
+            </div>
+          `;
+        }
+
+        let resHtml = '';
+        if (tr) {
+          resHtml = `
+            <div class="tool-try-result">
+              <div class="tool-try-head ${tr.success ? 'ok' : 'err'}">
+                <span>${tr.success ? '✓' : '✗'} ${escapeHtml(tr.summary || (tr.success ? '执行成功' : '执行失败'))}</span>
+                <span style="font-family:var(--mono);flex-shrink:0;">${tr.latencyMs ?? 0}ms</span>
+              </div>
+              <pre>${escapeHtml(JSON.stringify(tr.data && Object.keys(tr.data).length ? tr.data : tr, null, 2))}</pre>
+            </div>
+          `;
+        }
+
         const el = document.createElement('div');
         el.className = 'card' + (routedSet.has(t.name) ? ' routed' : '');
         el.innerHTML = `
           <div class="tool-title-row">
-            <span class="tool-code">${escapeHtml(t.name)}</span>
-            <span class="risk-text"><span class="dot ${dotCls}"></span>${label}</span>
+            <span style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;">
+              <span class="tool-code">${escapeHtml(t.name)}</span>
+              ${isMcp ? '<span class="mcp-badge">MCP</span>' : ''}
+            </span>
+            <span class="risk-text" style="flex-shrink:0;"><span class="dot ${dotCls}"></span>${label}</span>
           </div>
           <div class="card-desc">${escapeHtml(t.description)}</div>
+          ${footerHtml}
+          ${resHtml}
         `;
+        const tryBtn = el.querySelector('[data-try-btn]');
+        if (tryBtn) {
+          tryBtn.onclick = async () => {
+            tryBtn.disabled = true;
+            tryBtn.textContent = '执行中...';
+            const args = {};
+            const sqlInp = el.querySelector('[data-sql-input]');
+            if (sqlInp) args.sql = sqlInp.value.trim();
+            const svcInp = el.querySelector('[data-svc-input]');
+            if (svcInp && svcInp.value.trim()) args.service = svcInp.value.trim();
+            try {
+              const resp = await fetch(`/api/tools/${encodeURIComponent(t.name)}/test`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(args)
+              }).then(r => r.json());
+              toolTryResults[t.name] = resp;
+            } catch (err) {
+              toolTryResults[t.name] = { success: false, summary: err.message || '请求失败', latencyMs: 0, data: {} };
+            }
+            renderTools();
+          };
+        }
         grid.appendChild(el);
       }
     }
@@ -1592,6 +1782,60 @@
       if (!currentRunId || !lastEventId) return;
       const missed = await fetch(`/api/runs/${currentRunId}/events`, { headers: { 'Last-Event-ID': lastEventId } }).then(r => r.json());
       appendStepCard('重连', 'mem', `Last-Event-ID=${lastEventId} · 补发 ${missed.length} 条`, 'SSE', missed);
+    };
+
+    document.getElementById('copyMcpCfgBtn').onclick = async () => {
+      const cfg = (mcpStatusInfo && mcpStatusInfo.clientConfig) || { mcpServers: { opspilot: { url: `${location.origin}/mcp` } } };
+      const text = JSON.stringify(cfg, null, 2);
+      const box = document.getElementById('mcpSelfCheckResult');
+      try {
+        await navigator.clipboard.writeText(text);
+        box.className = 'status-banner ok';
+        box.style.display = 'block';
+        box.textContent = '已复制 MCP 客户端配置（可直接粘贴到 Cursor / Claude Desktop）：' + JSON.stringify(cfg);
+      } catch {
+        box.className = 'status-banner ok';
+        box.style.display = 'block';
+        box.textContent = text;
+      }
+    };
+
+    document.getElementById('mcpSelfCheckBtn').onclick = async () => {
+      const btn = document.getElementById('mcpSelfCheckBtn');
+      const box = document.getElementById('mcpSelfCheckResult');
+      btn.disabled = true;
+      btn.textContent = '自检中...';
+      box.className = 'status-banner ok';
+      box.style.display = 'block';
+      box.textContent = '正在执行标准 MCP JSON-RPC 握手：initialize → tools/list → tools/call(query_metrics)...';
+      const t0 = performance.now();
+      try {
+        const initRes = await callMcpJsonRpc('initialize', {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'opspilot-console', version: '1.0.0' }
+        }, 1);
+        const listRes = await callMcpJsonRpc('tools/list', {}, 2);
+        const tools = (listRes && listRes.result && listRes.result.tools) || [];
+        const callRes = await callMcpJsonRpc('tools/call', { name: 'query_metrics', arguments: {} }, 3);
+        const isErr = !!(callRes && callRes.result && callRes.result.isError);
+        const serverName = (initRes && initRes.result && initRes.result.serverInfo && initRes.result.serverInfo.name) || 'unknown';
+        const costMs = Math.round(performance.now() - t0);
+        if (isErr) {
+          box.className = 'status-banner err';
+          box.textContent = `MCP 自检异常：tools/call 返回错误（耗时 ${costMs}ms）`;
+        } else {
+          const sampleText = (((callRes.result || {}).content || [])[0] || {}).text || '';
+          box.className = 'status-banner ok';
+          box.textContent = `✓ MCP 协议自检通过（${costMs}ms）· Server=${serverName} · 发现 ${tools.length} 个只读工具 · query_metrics 返回正常：${sampleText.slice(0, 120)}`;
+        }
+      } catch (err) {
+        box.className = 'status-banner err';
+        box.textContent = `✗ MCP 协议自检失败：${err.message || err}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '⚡ 一键 MCP 协议自检';
+      }
     };
 
     document.getElementById('testRouteBtn').onclick = async () => {

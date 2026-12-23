@@ -261,11 +261,14 @@ public class LiveOpsToolRegistrar {
             try {
                 Object raw = rt.execute((RedisConnection c) ->
                         c.execute("SLOWLOG", "GET".getBytes(StandardCharsets.UTF_8), "10".getBytes(StandardCharsets.UTF_8)));
+                Object decoded = raw == null ? List.of() : decodeRedisValue(raw);
+                int count = (decoded instanceof List<?> list) ? list.size() : 0;
                 return ToolExecutionResult.ok(id, "query_redis_slowlog",
-                        "已查询真实 Redis SLOWLOG GET 10",
-                        Map.of("source", "redis:SLOWLOG", "entries", String.valueOf(raw)), ms(t0));
+                        "已查询真实 Redis SLOWLOG GET 10（命中 " + count + " 条慢命令）",
+                        Map.of("source", "redis:SLOWLOG", "count", count, "entries", decoded), ms(t0));
             } catch (Exception ex) {
-                return ToolExecutionResult.fail(id, "query_redis_slowlog", "Redis SLOWLOG 失败: " + ex.getMessage(), ms(t0));
+                String msg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+                return ToolExecutionResult.fail(id, "query_redis_slowlog", "Redis SLOWLOG 失败: " + msg, ms(t0));
             }
         });
 
@@ -503,6 +506,23 @@ public class LiveOpsToolRegistrar {
         } catch (Exception ex) {
             return "[cmd error: " + ex.getMessage() + "]";
         }
+    }
+
+    private Object decodeRedisValue(Object val) {
+        if (val == null) {
+            return null;
+        }
+        if (val instanceof byte[] bytes) {
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+        if (val instanceof List<?> list) {
+            List<Object> decodedList = new ArrayList<>(list.size());
+            for (Object item : list) {
+                decodedList.add(decodeRedisValue(item));
+            }
+            return decodedList;
+        }
+        return val;
     }
 
     private long ms(long start) {
