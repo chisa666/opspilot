@@ -37,3 +37,9 @@
 - [x] 构建 **30 用例 5 故障域对比 Benchmark**（`full-tools` vs `tool-rag`）并落库 `eval_runs`：实测 **`30/30`（100%）通过率**、**Token 节省 `77.7%`**、精确率 **`0.0808 → 0.5042`**、召回率 **`95.83%`**、护栏拦截率 **`100%`**、平均耗时 **`364.5ms`**
 - [x] 复用本机 `D:\Environment\apache-jmeter-5.6.3` 完成 `perf/opspilot-loadtest.jmx` **50 并发 × 20 循环（`2,000` 请求）**压测：**`0%` 错误率、`QPS 1,067.2/s`、`P50=2ms`、`P95=6ms`、`P99=9ms`**
 - [x] 输出可直接用于简历与面试的 [INTERVIEW_PREP.md](./INTERVIEW_PREP.md)（含与 `AgentScope-Java` / `Spring AI Alibaba` / `LangGraph` / `Eino` 的深度对比）
+
+## Milestone 6（已完成）：真实生产模式（Live PG / Redis / Docker / JVM / Git + 本地 Ollama `qwen3:4b`）
+- [x] 升级 **`SpringAiLlmClient`** 支持本地 Ollama **`qwen3:4b`**（`/no_think`、`<think>` 与单闭合 `</think>` 剥离、平衡 JSON 提取、上下文滑动窗口 + 记忆注入）
+- [x] 实现 **`LiveOpsToolRegistrar`** 将核心工具切换为**真实直连**：PostgreSQL（`pg_stat_activity` / `pg_locks` / `pg_indexes` / 只读 `EXPLAIN` / `pg_terminate_backend`）、Redis（`INFO` / `SLOWLOG` / `SCAN` / 受保护 `DEL`）、JVM MXBean、Docker CLI、Git CLI
+- [x] 新增标准 Prometheus **`POST /api/alerts/webhook`**、`GET /api/targets` 与受控故障演练 **`ChaosLabService`**（真实 `pg_sleep` 慢查询与 Redis 测试热键）
+- [x] 控制台升级为 **「真实环境排障（默认）」+「离线评测 / 模拟」** 双标签页，严格分离真实业务与离线回归评测

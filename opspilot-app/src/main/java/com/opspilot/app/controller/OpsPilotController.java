@@ -13,6 +13,9 @@ import com.opspilot.core.engine.AgentOrchestrator;
 import com.opspilot.core.guardrail.ApprovalDecisionRequest;
 import com.opspilot.core.guardrail.ApprovalService;
 import com.opspilot.core.guardrail.IdempotencyAndLockService;
+import com.opspilot.core.live.AlertmanagerWebhookPayload;
+import com.opspilot.core.live.ChaosLabService;
+import com.opspilot.core.live.OpsTargetProperties;
 import com.opspilot.core.llm.LlmClient;
 import com.opspilot.core.memory.LayeredMemoryService;
 import com.opspilot.core.memory.MemoryUpsertResult;
@@ -31,6 +34,7 @@ import com.opspilot.mcp.tool.OpsToolRegistry;
 import com.opspilot.sandbox.SandboxExecutor;
 import com.opspilot.sandbox.SandboxRequest;
 import com.opspilot.sandbox.SandboxResult;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -67,6 +71,9 @@ public class OpsPilotController {
     private final SseEventHub eventHub;
     private final LlmClient llmClient;
     private final SandboxExecutor sandboxExecutor;
+    private final ChaosLabService chaosLabService;
+    private final OpsTargetProperties targetProperties;
+    private final String telemetryMode;
 
     public OpsPilotController(
             AgentOrchestrator orchestrator,
@@ -82,7 +89,10 @@ public class OpsPilotController {
             DefaultEvalRunner evalRunner,
             SseEventHub eventHub,
             LlmClient llmClient,
-            SandboxExecutor sandboxExecutor
+            SandboxExecutor sandboxExecutor,
+            ChaosLabService chaosLabService,
+            OpsTargetProperties targetProperties,
+            @Value("${opspilot.telemetry.mode:simulated}") String telemetryMode
     ) {
         this.orchestrator = orchestrator;
         this.incidentStore = incidentStore;
@@ -98,6 +108,9 @@ public class OpsPilotController {
         this.eventHub = eventHub;
         this.llmClient = llmClient;
         this.sandboxExecutor = sandboxExecutor;
+        this.chaosLabService = chaosLabService;
+        this.targetProperties = targetProperties;
+        this.telemetryMode = telemetryMode;
     }
 
     @GetMapping("/health")
@@ -106,6 +119,7 @@ public class OpsPilotController {
                 Map.entry("status", "UP"),
                 Map.entry("app", "OpsPilot"),
                 Map.entry("llmMode", llmClient.mode()),
+                Map.entry("telemetryMode", telemetryMode),
                 Map.entry("sandboxMode", sandboxExecutor.mode()),
                 Map.entry("lockBackend", lockService.backendMode()),
                 Map.entry("persistenceBackend", runStateRepository.backendMode()),
@@ -303,6 +317,78 @@ public class OpsPilotController {
     @GetMapping("/eval/runs")
     public List<Map<String, Object>> listEvalRuns(@RequestParam(value = "limit", defaultValue = "20") int limit) {
         return evalRunner.listRecentEvals(limit);
+    }
+
+    @GetMapping("/targets")
+    public Map<String, Object> listTargets() {
+        return Map.of(
+                "telemetryMode", telemetryMode,
+                "llmMode", llmClient.mode(),
+                "persistenceBackend", runStateRepository.backendMode(),
+                "memoryBackend", memoryService.backendMode(),
+                "streamBackend", eventHub.backendMode(),
+                "gitRepoPath", targetProperties.getGitRepoPath(),
+                "monitoredContainers", targetProperties.getMonitoredContainers(),
+                "services", targetProperties.getServiceCatalog()
+        );
+    }
+
+    @PostMapping("/alerts/webhook")
+    public ResponseEntity<Map<String, Object>> alertmanagerWebhook(@RequestBody AlertmanagerWebhookPayload payload) {
+        String alertName = "ExternalAlert";
+        String severity = "warning";
+        String service = "postgres";
+        String summary = "收到外部 Alertmanager 告警";
+
+        if (payload != null && payload.alerts() != null && !payload.alerts().isEmpty()) {
+            AlertmanagerWebhookPayload.AlertItem first = payload.alerts().get(0);
+            if (first.labels() != null) {
+                alertName = first.labels().getOrDefault("alertname", alertName);
+                severity = first.labels().getOrDefault("severity", severity);
+                service = first.labels().getOrDefault("service",
+                        first.labels().getOrDefault("instance", service));
+            }
+            if (first.annotations() != null) {
+                summary = first.annotations().getOrDefault("description",
+                        first.annotations().getOrDefault("summary", summary));
+            }
+        }
+        String formatted = "[Alertmanager:" + severity + "] " + alertName + " (service=" + service + "): " + summary;
+        GraphState state = orchestrator.startRun(null, formatted);
+        return ResponseEntity.accepted().body(Map.of(
+                "runId", state.getRunId(),
+                "alertName", alertName,
+                "service", service,
+                "severity", severity,
+                "status", state.getStatus().name()
+        ));
+    }
+
+    @PostMapping("/chaos/pg-slow-query")
+    public Map<String, Object> injectPgSlowQuery(@RequestBody(required = false) Map<String, Object> body) {
+        int seconds = 45;
+        if (body != null && body.get("durationSeconds") != null) {
+            try {
+                seconds = Integer.parseInt(String.valueOf(body.get("durationSeconds")));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return chaosLabService.injectPgSlowQuery(seconds);
+    }
+
+    @PostMapping("/chaos/redis-big-keys")
+    public Map<String, Object> injectRedisBigKeys(@RequestBody(required = false) Map<String, Object> body) {
+        int count = 5;
+        int sizeKb = 32;
+        if (body != null) {
+            if (body.get("count") != null) {
+                try { count = Integer.parseInt(String.valueOf(body.get("count"))); } catch (NumberFormatException ignored) {}
+            }
+            if (body.get("sizeKb") != null) {
+                try { sizeKb = Integer.parseInt(String.valueOf(body.get("sizeKb"))); } catch (NumberFormatException ignored) {}
+            }
+        }
+        return chaosLabService.injectRedisBigKeys(count, sizeKb);
     }
 
     public record StartRunRequest(String incidentId, String alertMessage) {

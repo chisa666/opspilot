@@ -51,15 +51,14 @@ mvn -pl opspilot-app spring-boot:run "-Dspring-boot.run.profiles=docker"
 
 ## 常用 API
 
-- `GET /api/health` — 健康检查（LLM/沙箱模式、工具数量、虚拟线程状态）
-- `GET /api/scenarios` — 获取 5 个预置微服务故障场景
-- `GET /api/tools` — 获取全部 52 个运维工具与风险等级
-- `GET /api/tools/route?query=...&topK=8` — 实时测试 Hybrid Tool RAG 路由评分与 Token 节省率
-- `POST /api/runs` — 启动异步排障任务（返回 `runId`）
-- `GET /api/runs/{runId}` — 查询当前 `GraphState`
-- `GET /api/runs/{runId}/stream` — 订阅 SSE 实时事件流（支持 `Last-Event-ID` 断点补发）
-- `GET /api/approvals` / `GET /api/runs/{runId}/approvals` — 查询高危操作审批记录
-- `POST /api/approvals/{approvalId}/decision` — 批准或拒绝高危写操作（防重复提交返回 `409 Conflict`）
+- `GET /api/health` — 健康检查（LLM/遥测/沙箱/持久化/记忆/流后端状态）
+- `GET /api/targets` — 查看已接入的真实目标环境（`postgres`、`redis`、`docker`、`jvm`、`git`）
+- `POST /api/alerts/webhook` — 接收标准 **Prometheus Alertmanager / Grafana** 告警 Webhook
+- `POST /api/chaos/pg-slow-query` / `POST /api/chaos/redis-big-keys` — 受控真实故障演练（注入真实 `pg_sleep` 慢查询 / Redis 测试热键）
+- `GET /api/tools` / `GET /api/tools/route?query=...&topK=8` — 52 工具目录与 Hybrid Tool RAG 路由
+- `POST /api/runs` / `GET /api/runs/{runId}` / `GET /api/runs/{runId}/stream` — 启动/查询/订阅 SSE 排障任务
+- `GET /api/approvals` / `POST /api/approvals/{approvalId}/decision` — 高危写操作 HITL 人工审批（`409 Conflict` 防重）
+- `GET /api/runs/{runId}/trace` / `POST /api/eval/benchmark` — 全链路 Trace 瀑布图与 30 用例对比评测
 
 ## 实测量化指标（PG17 + Redis Stack + JMeter 5.6.3）
 

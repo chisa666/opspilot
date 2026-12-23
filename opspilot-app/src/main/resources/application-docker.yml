@@ -13,6 +13,14 @@ spring:
       port: ${REDIS_PORT:6379}
       username: ${REDIS_USERNAME:}
       password: ${REDIS_PASSWORD:}
+  ai:
+    openai:
+      api-key: ${OPENAI_API_KEY:ollama}
+      base-url: ${OPENAI_BASE_URL:http://localhost:11434}
+      chat:
+        options:
+          model: ${OPENAI_MODEL:qwen3:4b}
+          temperature: 0.1
   autoconfigure:
     exclude:
       - org.springframework.ai.model.openai.autoconfigure.OpenAiEmbeddingAutoConfiguration
@@ -23,7 +31,7 @@ spring:
 
 management:
   tracing:
-    enabled: true
+    enabled: ${OPSPILOT_OTLP_ENABLED:false}
     sampling:
       probability: 1.0
   otlp:
@@ -31,5 +39,12 @@ management:
       endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318/v1/traces}
 
 opspilot:
+  llm:
+    mode: ${OPSPILOT_LLM_MODE:mock}
+    disable-thinking: ${OPSPILOT_LLM_DISABLE_THINKING:true}
+  telemetry:
+    mode: ${OPSPILOT_TELEMETRY_MODE:live}
   redis:
     enabled: true
+  targets:
+    git-repo-path: ${OPSPILOT_GIT_REPO:f:/Project/opspilot}

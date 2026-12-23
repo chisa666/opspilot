@@ -160,12 +160,27 @@ public class HybridToolRouter {
         mustConsider.add("list_deployments");
 
         if (lower.contains("sql") || lower.contains("pool") || lower.contains("hikari")
-                || lower.contains("连接池") || lower.contains("数据库")) {
+                || lower.contains("pg_sleep") || lower.contains("postgres") || lower.contains("pid")
+                || lower.contains("连接池") || lower.contains("数据库") || lower.contains("慢查询")) {
             mustConsider.add("query_slow_sql");
-            mustConsider.add("rollback_release");
+            mustConsider.add("query_db_connection_pool");
+            if (lower.contains("pg_sleep") || lower.contains("postgres") || lower.contains("pid") || lower.contains("慢查询")) {
+                mustConsider.add("kill_slow_query");
+            } else {
+                mustConsider.add("rollback_release");
+            }
         } else if (lower.contains("429") || lower.contains("限流") || lower.contains("redis")
-                || lower.contains("热键") || lower.contains("hotkey")) {
-            mustConsider.add("update_rate_limit");
+                || lower.contains("热键") || lower.contains("hotkey") || lower.contains("大键")) {
+            mustConsider.add("query_redis_hotkeys");
+            mustConsider.add("query_redis_memory_stats");
+            if (lower.contains("大键") || lower.contains("evict") || lower.contains("删除")) {
+                mustConsider.add("evict_cache_key");
+            } else {
+                mustConsider.add("update_rate_limit");
+            }
+        } else if (lower.contains("docker") || lower.contains("容器") || lower.contains("git") || lower.contains("jvm")) {
+            mustConsider.add("list_k8s_pods");
+            mustConsider.add("query_jvm_gc_stats");
         } else if (lower.contains("oom") || lower.contains("gc") || lower.contains("超时")
                 || lower.contains("rollback") || lower.contains("回滚")) {
             mustConsider.add("rollback_release");

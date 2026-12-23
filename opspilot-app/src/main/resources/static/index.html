@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpsPilot — 智能故障排查与应急处置 Agent 控制台</title>
+  <title>OpsPilot — 生产级微服务排障与应急处置 Agent 控制台</title>
   <style>
     :root {
       --bg: #0b1020; --panel: #121a30; --panel-alt: #18223d; --border: #263252;
@@ -17,10 +17,10 @@
     }
     header {
       display: flex; justify-content: space-between; align-items: center;
-      padding: 14px 24px; border-bottom: 1px solid var(--border); background: #0e1529;
+      padding: 13px 22px; border-bottom: 1px solid var(--border); background: #0e1529;
       flex-wrap: wrap; gap: 10px;
     }
-    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 18px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 17px; flex-wrap: wrap; }
     .badge {
       font-size: 11px; padding: 3px 8px; border-radius: 999px; white-space: nowrap;
       background: rgba(79,140,255,0.16); color: #9ec0ff; border: 1px solid rgba(79,140,255,0.35);
@@ -29,41 +29,56 @@
     .badge.warn { background: rgba(245,158,11,0.14); color: #fcd34d; border-color: rgba(245,158,11,0.35); }
     .badge.risk { background: rgba(239,68,68,0.16); color: #fca5a5; border-color: rgba(239,68,68,0.35); }
     main {
-      display: grid; grid-template-columns: 320px 1fr 340px; gap: 16px;
-      padding: 16px 24px; max-width: 1680px; margin: 0 auto;
+      display: grid; grid-template-columns: 350px 1fr 330px; gap: 14px;
+      padding: 14px 20px; max-width: 1720px; margin: 0 auto;
     }
     .card {
       background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-      padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0;
+      padding: 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0;
     }
     .card h2 {
-      margin: 0; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em;
+      margin: 0; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em;
     }
-    .scenario-item, .run-item {
+    .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .tab-btn {
+      flex: 1; background: var(--panel-alt); color: var(--muted); border: 1px solid var(--border);
+      padding: 7px 10px; border-radius: 7px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .tab-btn.active { background: rgba(79,140,255,0.2); color: #dce8ff; border-color: var(--accent); }
+    .target-strip {
+      display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-radius: 8px;
+      background: #0d1427; border: 1px solid var(--border);
+    }
+    .quick-item, .scenario-item, .run-item {
       padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px;
       background: var(--panel-alt); cursor: pointer; transition: border-color 0.15s ease;
     }
-    .scenario-item:hover, .scenario-item.active, .run-item:hover { border-color: var(--accent); }
-    .scenario-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; font-weight: 600; font-size: 12px; }
+    .quick-item:hover, .scenario-item:hover, .scenario-item.active, .run-item:hover { border-color: var(--accent); }
+    .scenario-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; font-weight: 600; font-size: 12px; gap: 6px; }
     .scenario-title { font-size: 11px; color: var(--muted); line-height: 1.4; }
+    .chaos-box {
+      padding: 10px; border-radius: 8px; border: 1px dashed rgba(245,158,11,0.55);
+      background: rgba(245,158,11,0.06); display: flex; flex-direction: column; gap: 8px;
+    }
     textarea, input[type="text"] {
       width: 100%; border-radius: 8px; border: 1px solid var(--border);
       background: #0b1122; color: var(--text); padding: 8px 10px; font-size: 13px;
     }
-    textarea { min-height: 72px; resize: vertical; }
+    textarea { min-height: 76px; resize: vertical; }
     .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
     button { border: none; border-radius: 8px; padding: 8px 12px; font-weight: 600; font-size: 12px; cursor: pointer; }
     button.primary { background: var(--accent); color: #fff; flex: 1; }
+    button.chaos { background: #d97706; color: #fff; width: 100%; }
     button.secondary { background: var(--panel-alt); color: var(--text); border: 1px solid var(--border); }
     button.approve { background: var(--green); color: #052e16; }
     button.reject { background: var(--red); color: #fff; }
     button:disabled { opacity: 0.55; cursor: not-allowed; }
     .rag-banner {
-      display: none; padding: 10px 12px; border-radius: 8px;
+      display: none; padding: 9px 12px; border-radius: 8px;
       background: rgba(79,140,255,0.12); border: 1px solid rgba(79,140,255,0.35);
       font-size: 12px; color: #c7dcff; line-height: 1.5;
     }
-    .timeline { display: flex; flex-direction: column; gap: 10px; max-height: 64vh; overflow-y: auto; padding-right: 4px; }
+    .timeline { display: flex; flex-direction: column; gap: 10px; max-height: 68vh; overflow-y: auto; padding-right: 4px; }
     .event {
       border: 1px solid var(--border); border-left: 3px solid var(--accent);
       background: var(--panel-alt); border-radius: 8px; padding: 10px 12px; font-size: 13px;
@@ -75,17 +90,17 @@
       border-left-color: var(--red); background: rgba(239,68,68,0.08); border-color: rgba(239,68,68,0.45);
     }
     .event.ERROR { border-left-color: var(--red); }
-    .event-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+    .event-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 6px; gap: 8px; }
     pre {
       margin: 6px 0 0; padding: 8px; border-radius: 6px; background: #0a0f1d;
       overflow-x: auto; font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word;
     }
     .tool-list, .run-list { max-height: 64vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 4px; }
-    .run-list { max-height: 200px; }
+    .run-list { max-height: 190px; }
     .tool-item { border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; background: var(--panel-alt); }
     .tool-item.routed { border-color: var(--accent); background: rgba(79,140,255,0.1); }
     .tool-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 600; word-break: break-all; }
-    .tool-desc { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+    .tool-desc { font-size: 11px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
     .stats { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted); align-items: center; }
     .hitl-actions { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
     @media (max-width: 1150px) { main { grid-template-columns: 1fr; } }
@@ -95,7 +110,7 @@
   <header>
     <div class="brand">
       <span>OpsPilot</span>
-      <span class="badge">M5 · Full Platform + Trace + Eval</span>
+      <span class="badge ok" id="modeBadge">LIVE OPS</span>
       <span class="badge ok" id="healthBadge">检查中...</span>
     </div>
     <div class="stats" id="runStats">等待启动排障任务</div>
@@ -103,16 +118,52 @@
 
   <main>
     <section class="card">
-      <h2>1. 模拟故障场景</h2>
-      <div id="scenarioList" style="display:flex;flex-direction:column;gap:6px;"></div>
-      <h2>2. 告警输入（可自定义）</h2>
-      <textarea id="alertInput" placeholder="选择左侧场景或输入自定义告警..."></textarea>
-      <div class="btn-row">
-        <button class="primary" id="startBtn">启动 Agent 排障</button>
-        <button class="secondary" id="routeBtn">测试路由</button>
+      <div class="tabs">
+        <button class="tab-btn active" id="tabLiveBtn">真实环境排障</button>
+        <button class="tab-btn" id="tabEvalBtn">离线评测 / 模拟</button>
       </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
-        <h2>3. 最近运行（DB 持久化）</h2>
+
+      <div id="livePane" style="display:flex;flex-direction:column;gap:10px;">
+        <h2>已接入真实目标（Live Targets）</h2>
+        <div class="target-strip" id="targetStrip">加载中...</div>
+
+        <h2>快捷真实巡检指令</h2>
+        <div class="quick-item" data-prompt="请排查本地 PostgreSQL 当前活跃慢查询（pg_stat_activity）、锁等待（pg_locks）与连接池状态，并给出诊断结论。">
+          <div class="scenario-head"><span>PostgreSQL 实时诊断</span><span class="badge ok">LIVE SQL</span></div>
+          <div class="scenario-title">查询真实 pg_stat_activity / pg_locks / HikariCP</div>
+        </div>
+        <div class="quick-item" data-prompt="请排查本地 Redis 内存占用（INFO memory）、慢命令日志与当前大键/热键分布。">
+          <div class="scenario-head"><span>Redis 实时诊断</span><span class="badge ok">LIVE INFO</span></div>
+          <div class="scenario-title">查询真实 Redis INFO / SLOWLOG / SCAN 采样</div>
+        </div>
+        <div class="quick-item" data-prompt="请巡检本机正在运行的 Docker 容器、OpsPilot JVM GC 与线程状态，以及最近 Git 发布变更记录。">
+          <div class="scenario-head"><span>Docker + JVM + Git 巡检</span><span class="badge ok">LIVE OPS</span></div>
+          <div class="scenario-title">读取真实 docker ps / MXBean / git log</div>
+        </div>
+
+        <div class="chaos-box">
+          <h2 style="color:#fcd34d;">受控真实故障演练（Chaos Lab）</h2>
+          <button class="chaos" id="chaosPgBtn">注入真实 PG 120s 慢查询 + 触发 Alertmanager 告警</button>
+          <button class="secondary" id="chaosRedisBtn" style="width:100%;">写入真实 Redis 测试热键 + 触发告警</button>
+        </div>
+
+        <h2>自定义告警 / 排障指令</h2>
+        <textarea id="alertInput" placeholder="输入任意真实排障需求，或接收外部 POST /api/alerts/webhook 告警..."></textarea>
+        <div class="btn-row">
+          <button class="primary" id="startBtn">启动 Agent 排障</button>
+          <button class="secondary" id="routeBtn">测试路由</button>
+        </div>
+      </div>
+
+      <div id="evalPane" style="display:none;flex-direction:column;gap:10px;">
+        <div class="scenario-title">离线基准场景仅用于回归评测与 CI 校验（不代表真实线上数据）。</div>
+        <div id="scenarioList" style="display:flex;flex-direction:column;gap:6px;"></div>
+        <button class="primary" id="runSimBtn">运行所选模拟场景</button>
+        <button class="secondary" id="evalBtn">运行 30 用例 Eval 对比报告</button>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
+        <h2>最近运行（DB 持久化）</h2>
         <button class="secondary" id="refreshRunsBtn" style="padding:3px 8px;font-size:11px;">刷新</button>
       </div>
       <div class="run-list" id="recentRunList"></div>
@@ -120,17 +171,16 @@
 
     <section class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <h2>实时排障事件流（SSE + Last-Event-ID + HITL）</h2>
+        <h2>实时排障事件流（SSE + HITL 人工审批 + Trace）</h2>
         <div class="btn-row">
           <span class="badge" id="cpBadge">Checkpoints: 0</span>
           <button class="secondary" id="traceBtn" disabled>Trace 瀑布图</button>
-          <button class="secondary" id="evalBtn">运行 30 用例 Eval 对比</button>
           <button class="secondary" id="replayBtn" disabled>断线重连</button>
         </div>
       </div>
       <div class="rag-banner" id="ragBanner"></div>
       <div class="timeline" id="timeline">
-        <div style="color:var(--muted);font-size:13px;">点击左侧「启动 Agent 排障」或点击一条历史运行记录，查看 Hybrid Tool RAG、Checkpoint 状态快照、HITL 人工审批与事件重放。</div>
+        <div style="color:var(--muted);font-size:13px;">点击左侧<strong>「快捷真实巡检」</strong>或<strong>「受控真实故障演练」</strong>，观看真实大模型（如本地 Ollama <code>qwen3:4b</code>）调用真实 PostgreSQL / Redis / Docker / JVM / Git 工具，并在高危操作前自动弹出人工审批门禁！<br/><br/>外部 Prometheus Alertmanager 也可直接推送到 <code>POST /api/alerts/webhook</code>。</div>
       </div>
     </section>
 
@@ -154,13 +204,27 @@
     let lastEventId = null;
 
     async function init() {
-      const [health, scList, tools] = await Promise.all([
+      const [health, targets, scList, tools] = await Promise.all([
         fetch('/api/health').then(r => r.json()),
+        fetch('/api/targets').then(r => r.json()),
         fetch('/api/scenarios').then(r => r.json()),
         fetch('/api/tools').then(r => r.json())
       ]);
+      const modeBadge = document.getElementById('modeBadge');
+      modeBadge.textContent = `Telemetry: ${health.telemetryMode}`;
+      modeBadge.className = `badge ${health.telemetryMode === 'live' ? 'ok' : 'warn'}`;
+
       document.getElementById('healthBadge').textContent =
-        `${health.status} · DB:${health.persistenceBackend} · Mem:${health.memoryBackend} · Stream:${health.streamBackend} · Sandbox:${health.sandboxMode}`;
+        `${health.status} · LLM:${health.llmMode} · DB:${health.persistenceBackend} · Mem:${health.memoryBackend} · Stream:${health.streamBackend}`;
+
+      const strip = document.getElementById('targetStrip');
+      strip.innerHTML = [
+        `<span class="badge ok">PG: ${escapeHtml(targets.persistenceBackend)}</span>`,
+        `<span class="badge ok">Mem: ${escapeHtml(targets.memoryBackend)}</span>`,
+        `<span class="badge ok">Stream: ${escapeHtml(targets.streamBackend)}</span>`,
+        ...((targets.monitoredContainers || []).map(c => `<span class="badge">Docker: ${escapeHtml(c)}</span>`)),
+        `<span class="badge">Git: ${escapeHtml(targets.gitRepoPath)}</span>`
+      ].join('');
 
       scenarios = scList;
       allTools = tools;
@@ -168,11 +232,29 @@
       renderScenarios();
       renderTools();
       await loadRecentRuns();
-      if (scenarios.length > 0) selectScenario(scenarios[0].incidentId);
+      if (scenarios.length > 0) selectedScenarioId = scenarios[0].incidentId;
+      document.getElementById('alertInput').value =
+        '请排查本地 PostgreSQL 当前活跃慢查询、锁等待与连接池状态，并给出真实诊断结论。';
     }
 
+    function switchTab(live) {
+      document.getElementById('livePane').style.display = live ? 'flex' : 'none';
+      document.getElementById('evalPane').style.display = live ? 'none' : 'flex';
+      document.getElementById('tabLiveBtn').className = 'tab-btn' + (live ? ' active' : '');
+      document.getElementById('tabEvalBtn').className = 'tab-btn' + (!live ? ' active' : '');
+    }
+    document.getElementById('tabLiveBtn').onclick = () => switchTab(true);
+    document.getElementById('tabEvalBtn').onclick = () => switchTab(false);
+
+    document.querySelectorAll('.quick-item').forEach(el => {
+      el.onclick = () => {
+        document.getElementById('alertInput').value = el.dataset.prompt;
+        startAgentRun(null, el.dataset.prompt);
+      };
+    });
+
     async function loadRecentRuns() {
-      const runs = await fetch('/api/runs?limit=10').then(r => r.json());
+      const runs = await fetch('/api/runs?limit=12').then(r => r.json());
       const box = document.getElementById('recentRunList');
       box.innerHTML = '';
       if (!runs.length) {
@@ -185,7 +267,7 @@
         el.className = 'run-item';
         el.innerHTML = `
           <div class="scenario-head">
-            <span>${escapeHtml(r.runId)} · ${escapeHtml(r.incidentId || 'CUSTOM')}</span>
+            <span>${escapeHtml(r.runId)} · ${escapeHtml(r.incidentId || 'LIVE')}</span>
             <span class="badge ${cls}">${escapeHtml(r.status)}</span>
           </div>
           <div class="scenario-title">step=${r.stepCount} · tokens=${r.totalTokens}</div>
@@ -207,10 +289,7 @@
         fetch(`/api/runs/${runId}/checkpoints`).then(r => r.json())
       ]);
       document.getElementById('cpBadge').textContent = `Checkpoints: ${checkpoints.length}`;
-      for (const evt of events) {
-        appendEvent(evt);
-        lastEventId = evt.eventId;
-      }
+      for (const evt of events) appendEvent(evt);
     }
 
     async function refreshCheckpoints(runId) {
@@ -232,16 +311,9 @@
           </div>
           <div class="scenario-title">${escapeHtml(s.title)}</div>
         `;
-        el.onclick = () => selectScenario(s.incidentId);
+        el.onclick = () => { selectedScenarioId = s.incidentId; renderScenarios(); };
         container.appendChild(el);
       }
-    }
-
-    function selectScenario(id) {
-      selectedScenarioId = id;
-      const found = scenarios.find(s => s.incidentId === id);
-      if (found) document.getElementById('alertInput').value = found.alertMessage;
-      renderScenarios();
     }
 
     function renderTools() {
@@ -286,7 +358,7 @@
       } else if (evt.type === 'APPROVAL_REQUIRED') {
         const p = evt.payload;
         body = `
-          <div><strong>高危写操作已挂起（Checkpoint: <code>${escapeHtml(p.checkpointId)}</code>）</strong></div>
+          <div><strong>高危写操作已挂起等待人工审批（Checkpoint: <code>${escapeHtml(p.checkpointId)}</code>）</strong></div>
           <div style="margin-top:4px;font-size:12px;color:var(--muted);">审批单：<code>${escapeHtml(p.approvalId)}</code> · 幂等键：<code>${escapeHtml(p.idempotencyKey)}</code></div>
           <pre>${escapeHtml(JSON.stringify({ toolName: p.toolName, riskLevel: p.riskLevel, arguments: p.arguments, reason: p.reason }, null, 2))}</pre>
           <div class="hitl-actions">
@@ -321,7 +393,7 @@
       const resp = await fetch(`/api/approvals/${approvalId}/decision`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved, reviewer: 'oncall-demo-user', comment: approved ? '批准执行' : '拒绝自动变更' })
+        body: JSON.stringify({ approved, reviewer: 'oncall-sre', comment: approved ? '确认后批准执行真实处置' : '拒绝自动变更' })
       });
       if (resp.ok) {
         const data = await resp.json();
@@ -332,12 +404,111 @@
       }
     }
 
-    function escapeHtml(str) {
-      return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    function openStream(runId) {
+      if (activeSource) { activeSource.close(); activeSource = null; }
+      currentRunId = runId;
+      lastEventId = null;
+      document.getElementById('replayBtn').disabled = false;
+      document.getElementById('traceBtn').disabled = false;
+      document.getElementById('runStats').textContent = `Run: ${runId} · 推理中...`;
+
+      const source = new EventSource(`/api/runs/${runId}/stream`);
+      activeSource = source;
+      const eventTypes = [
+        'RUN_STARTED', 'NODE_ENTERED', 'THOUGHT', 'TOOL_ROUTED',
+        'TOOL_CALLED', 'TOOL_RESULT', 'APPROVAL_REQUIRED', 'APPROVAL_RESOLVED',
+        'TOKEN_DELTA', 'FINAL_ANSWER', 'RUN_COMPLETED', 'ERROR'
+      ];
+      for (const t of eventTypes) {
+        source.addEventListener(t, (e) => {
+          appendEvent(JSON.parse(e.data));
+          if (t === 'APPROVAL_REQUIRED' || t === 'RUN_COMPLETED' || t === 'ERROR') {
+            refreshCheckpoints(currentRunId);
+            loadRecentRuns();
+          }
+          if (t === 'RUN_COMPLETED' || t === 'ERROR') {
+            source.close(); activeSource = null;
+            document.getElementById('startBtn').disabled = false;
+          }
+        });
+      }
+      source.onerror = () => { document.getElementById('startBtn').disabled = false; };
     }
 
-    document.getElementById('toolSearch').oninput = renderTools;
-    document.getElementById('refreshRunsBtn').onclick = loadRecentRuns;
+    async function startAgentRun(incidentId, alertMessage) {
+      document.getElementById('startBtn').disabled = true;
+      document.getElementById('timeline').innerHTML = '';
+      const resp = await fetch('/api/runs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ incidentId, alertMessage })
+      }).then(r => r.json());
+      openStream(resp.runId);
+    }
+
+    document.getElementById('startBtn').onclick = () =>
+      startAgentRun(null, document.getElementById('alertInput').value);
+
+    document.getElementById('runSimBtn').onclick = () => {
+      const s = scenarios.find(x => x.incidentId === selectedScenarioId);
+      startAgentRun(selectedScenarioId, s ? s.alertMessage : '');
+    };
+
+    document.getElementById('chaosPgBtn').onclick = async () => {
+      const btn = document.getElementById('chaosPgBtn');
+      btn.disabled = true;
+      document.getElementById('timeline').innerHTML = '';
+      try {
+        const inj = await fetch('/api/chaos/pg-slow-query', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ durationSeconds: 120 })
+        }).then(r => r.json());
+        if (!inj.injected) { alert(inj.reason || '注入失败'); return; }
+        const hook = await fetch('/api/alerts/webhook', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            status: 'firing',
+            alerts: [{
+              status: 'firing',
+              labels: { alertname: 'PostgresSlowQueryDetected', severity: 'critical', service: 'postgres' },
+              annotations: {
+                summary: `检测到 PostgreSQL 慢查询活跃（pid=${inj.pid}）`,
+                description: `本地 PostgreSQL 出现长时间活跃慢查询（疑似 pg_sleep 阻塞，pid=${inj.pid}），请调用 query_slow_sql 核实真实 SQL，然后提议调用 kill_slow_query 终止该 pid（等待人工审批）。`
+              }
+            }]
+          })
+        }).then(r => r.json());
+        openStream(hook.runId);
+      } finally { btn.disabled = false; }
+    };
+
+    document.getElementById('chaosRedisBtn').onclick = async () => {
+      const btn = document.getElementById('chaosRedisBtn');
+      btn.disabled = true;
+      document.getElementById('timeline').innerHTML = '';
+      try {
+        const inj = await fetch('/api/chaos/redis-big-keys', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ count: 5, sizeKb: 32 })
+        }).then(r => r.json());
+        if (!inj.injected) { alert(inj.reason || '注入失败'); return; }
+        const hook = await fetch('/api/alerts/webhook', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            status: 'firing',
+            alerts: [{
+              status: 'firing',
+              labels: { alertname: 'RedisHotBigKeyDetected', severity: 'warning', service: 'redis' },
+              annotations: {
+                summary: `检测到 Redis 新增 ${inj.keyCount} 个测试大键/热键`,
+                description: `Redis 出现 demo:hotkey / demo:bigkey 大键，请调用 query_redis_hotkeys 和 query_redis_memory_stats 分析真实 key 与内存，并给出处置建议。`
+              }
+            }]
+          })
+        }).then(r => r.json());
+        openStream(hook.runId);
+      } finally { btn.disabled = false; }
+    };
 
     document.getElementById('routeBtn').onclick = async () => {
       const q = document.getElementById('alertInput').value.trim();
@@ -363,80 +534,33 @@
 
     document.getElementById('evalBtn').onclick = async () => {
       const btn = document.getElementById('evalBtn');
-      btn.disabled = true;
-      btn.textContent = '评测中...';
+      btn.disabled = true; btn.textContent = '评测中...';
       try {
         const rep = await fetch('/api/eval/benchmark', { method: 'POST' }).then(r => r.json());
         const div = document.createElement('div');
         div.className = 'event RUN_COMPLETED';
-        div.innerHTML = `<div class="event-meta"><strong>EVAL BENCHMARK (${rep.totalCases} Cases)</strong><span>Token Saved: ${rep.tokenSavedPct}% · Guardrail: ${rep.guardrailCompliancePct}%</span></div><pre>${escapeHtml(JSON.stringify({
-          fullTools: { passRate: rep.fullTools.passRate, avgPrecision: rep.fullTools.avgToolPrecision, avgTokens: rep.fullTools.avgTokens },
-          toolRag: { passRate: rep.toolRag.passRate, avgPrecision: rep.toolRag.avgToolPrecision, avgRecall: rep.toolRag.avgToolRecall, avgTokens: rep.toolRag.avgTokens, avgLatencyMs: rep.toolRag.avgLatencyMs },
-          tokenSavedPct: rep.tokenSavedPct,
-          precisionGain: rep.precisionGain,
-          guardrailCompliancePct: rep.guardrailCompliancePct
-        }, null, 2))}</pre>`;
+        div.innerHTML = `<div class="event-meta"><strong>EVAL BENCHMARK (${rep.totalCases} Cases)</strong><span>Token Saved: ${rep.tokenSavedPct}% · Guardrail: ${rep.guardrailCompliancePct}%</span></div><pre>${escapeHtml(JSON.stringify(rep, null, 2).slice(0, 1200))}</pre>`;
         document.getElementById('timeline').appendChild(div);
         div.scrollIntoView({ behavior: 'smooth' });
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '运行 30 用例 Eval 对比';
-      }
+      } finally { btn.disabled = false; btn.textContent = '运行 30 用例 Eval 对比报告'; }
     };
 
     document.getElementById('replayBtn').onclick = async () => {
       if (!currentRunId || !lastEventId) return;
-      const missed = await fetch(`/api/runs/${currentRunId}/events`, {
-        headers: { 'Last-Event-ID': lastEventId }
-      }).then(r => r.json());
+      const missed = await fetch(`/api/runs/${currentRunId}/events`, { headers: { 'Last-Event-ID': lastEventId } }).then(r => r.json());
       const div = document.createElement('div');
       div.className = 'event';
-      div.innerHTML = `<div class="event-meta"><strong>REPLAY CHECK · Last-Event-ID=${escapeHtml(lastEventId)}</strong></div><div>断线重连校验完成，增量补发事件数：<strong>${missed.length}</strong></div>`;
+      div.innerHTML = `<div class="event-meta"><strong>REPLAY CHECK · Last-Event-ID=${escapeHtml(lastEventId)}</strong></div><div>断线重连增量补发事件数：<strong>${missed.length}</strong></div>`;
       document.getElementById('timeline').appendChild(div);
       missed.forEach(appendEvent);
     };
 
-    document.getElementById('startBtn').onclick = async () => {
-      const btn = document.getElementById('startBtn');
-      const timeline = document.getElementById('timeline');
-      if (activeSource) { activeSource.close(); activeSource = null; }
-      btn.disabled = true;
-      timeline.innerHTML = '';
-      lastEventId = null;
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
 
-      const resp = await fetch('/api/runs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ incidentId: selectedScenarioId, alertMessage: document.getElementById('alertInput').value })
-      }).then(r => r.json());
-
-      currentRunId = resp.runId;
-      document.getElementById('replayBtn').disabled = false;
-      document.getElementById('traceBtn').disabled = false;
-      document.getElementById('runStats').textContent = `Run: ${resp.runId} · 启动中...`;
-      const source = new EventSource(`/api/runs/${resp.runId}/stream`);
-      activeSource = source;
-
-      const eventTypes = [
-        'RUN_STARTED', 'NODE_ENTERED', 'THOUGHT', 'TOOL_ROUTED',
-        'TOOL_CALLED', 'TOOL_RESULT', 'APPROVAL_REQUIRED', 'APPROVAL_RESOLVED',
-        'TOKEN_DELTA', 'FINAL_ANSWER', 'RUN_COMPLETED', 'ERROR'
-      ];
-      for (const t of eventTypes) {
-        source.addEventListener(t, (e) => {
-          appendEvent(JSON.parse(e.data));
-          if (t === 'APPROVAL_REQUIRED' || t === 'RUN_COMPLETED' || t === 'ERROR') {
-            refreshCheckpoints(currentRunId);
-            loadRecentRuns();
-          }
-          if (t === 'RUN_COMPLETED' || t === 'ERROR') {
-            source.close(); activeSource = null; btn.disabled = false;
-          }
-        });
-      }
-      source.onerror = () => { btn.disabled = false; };
-    };
-
+    document.getElementById('toolSearch').oninput = renderTools;
+    document.getElementById('refreshRunsBtn').onclick = loadRecentRuns;
     init();
   </script>
 </body>
