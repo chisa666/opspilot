@@ -600,6 +600,226 @@
     .status-banner.ok { display: block; background: var(--green-soft); color: var(--green); }
     .status-banner.err { display: block; background: var(--red-soft); color: var(--red); }
 
+    /* Multi-Provider Model Hub (CC-Switch style) */
+    .seg-control {
+      display: inline-flex;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 3px;
+      margin-bottom: 18px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 7px 14px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .seg-btn:hover { color: var(--text); }
+    .seg-btn.active {
+      background: var(--surface);
+      color: var(--accent);
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 20px 0 12px;
+      flex-wrap: wrap;
+    }
+    .section-title { font-size: 14px; font-weight: 600; color: var(--text); }
+    .section-sub { font-size: 12px; color: var(--text-muted); margin-left: 6px; font-weight: 400; }
+
+    .provider-list { display: flex; flex-direction: column; gap: 12px; }
+    .provider-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-sm);
+      transition: border-color 0.15s ease;
+    }
+    .provider-card.is-active { border-color: var(--accent); }
+    .provider-card.is-disabled { opacity: 0.62; }
+    .provider-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .provider-identity { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+    .provider-name { font-size: 14.5px; font-weight: 600; color: var(--text); }
+    .kind-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
+    }
+    .kind-badge.official { background: var(--accent-soft); color: var(--accent); }
+    .kind-badge.relay { background: var(--amber-soft); color: var(--amber); }
+    .kind-badge.local { background: var(--green-soft); color: var(--green); }
+    .provider-meta {
+      margin-top: 6px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+    }
+    .key-status { font-family: inherit; display: inline-flex; align-items: center; gap: 5px; }
+    .provider-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+    .btn-danger-ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
+    .btn-danger-ghost:hover { background: var(--red-soft); color: var(--red); border-color: transparent; }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 34px;
+      height: 19px;
+      flex-shrink: 0;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; cursor: pointer; inset: 0;
+      background: var(--border-strong); border-radius: 999px; transition: 0.16s;
+    }
+    .slider::before {
+      content: ""; position: absolute; width: 13px; height: 13px; left: 3px; top: 3px;
+      background: #fff; border-radius: 50%; transition: 0.16s;
+    }
+    .switch input:checked + .slider { background: var(--accent); }
+    .switch input:checked + .slider::before { transform: translateX(15px); }
+
+    .models-area {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border);
+    }
+    .pill-wrap { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
+    .model-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-family: var(--mono);
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+    .model-pill:hover { border-color: var(--border-strong); color: var(--text); }
+    .model-pill.selected {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .model-pill .pill-act {
+      border: none; background: transparent; color: inherit; opacity: 0.6;
+      cursor: pointer; padding: 0 2px; font-size: 12px; line-height: 1;
+    }
+    .model-pill .pill-act:hover { opacity: 1; }
+    .model-add-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .model-add-row .input { max-width: 220px; padding: 6px 10px; font-size: 12.5px; font-family: var(--mono); }
+
+    .discovered-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+    }
+    .discovered-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .discovered-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 150px; overflow-y: auto; }
+    .disc-chip {
+      font-family: var(--mono); font-size: 11.5px; padding: 3px 8px;
+      border-radius: 6px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--text-secondary); cursor: pointer;
+    }
+    .disc-chip:hover { border-color: var(--accent); color: var(--accent); }
+    .disc-chip.added { background: var(--green-soft); border-color: var(--green); color: var(--green); }
+
+    /* Aggregate Failover Pool Card */
+    .pool-card {
+      background: var(--surface);
+      border: 1.5px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      margin-bottom: 18px;
+      box-shadow: var(--shadow-sm);
+    }
+    .pool-list { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+    .pool-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 12px;
+      border-radius: 9px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+    }
+    .pool-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+    .pool-idx {
+      width: 22px; height: 22px; border-radius: 50%;
+      background: var(--accent); color: #fff;
+      font-size: 11.5px; font-weight: 700; display: grid; place-items: center; flex-shrink: 0;
+    }
+    .pool-idx.backup { background: var(--text-muted); }
+    .pool-model { font-family: var(--mono); font-size: 12.5px; color: var(--text); }
+    .pool-add-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-top: 10px; border-top: 1px dashed var(--border); }
+    .select {
+      padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--text); font-size: 12.5px; outline: none;
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(15, 23, 42, 0.42);
+      display: none; align-items: center; justify-content: center;
+      padding: 20px; z-index: 100;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 100%; max-width: 560px; max-height: 90vh; overflow-y: auto;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 22px 24px; box-shadow: var(--shadow-md);
+    }
+    .modal-head {
+      display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px;
+    }
+    .modal-head h2 { margin: 0; font-size: 17px; }
+    .key-input-wrap { display: flex; gap: 6px; }
+    .form-row-2 { display: grid; grid-template-columns: 1fr 160px; gap: 12px; }
+
     @media (max-width: 900px) {
       .sidebar { display: none; }
       .suggest-grid, .tool-grid, .kpi-grid { grid-template-columns: 1fr; }
@@ -725,52 +945,114 @@
       </div>
     </section>
 
-    <!-- View 4: BYOK Model Settings -->
+    <!-- View 4: Multi-Site / Relay Model Hub (CC-Switch Style) -->
     <section class="view scroll-view" id="view-settings">
-      <div class="container-wide" style="max-width:700px;">
-        <div class="page-header">
-          <h1>模型配置（自带 API Key）</h1>
-          <p>使用你自己的 OpenAI 兼容大模型接口（推荐 DeepSeek / 通义千问，响应约 1 秒/步）。</p>
-        </div>
-        <div class="notice">
-          <strong>隐私说明：</strong>你的 API Key <strong>仅保存在当前浏览器 localStorage</strong>，随请求头透传给本次推理使用，服务端<strong>绝不写入数据库、Checkpoint、Redis 或日志</strong>。
-        </div>
-
-        <div class="preset-row">
-          <button class="btn btn-outline" data-preset="deepseek">DeepSeek</button>
-          <button class="btn btn-outline" data-preset="qwen">通义千问 DashScope</button>
-          <button class="btn btn-outline" data-preset="openai">OpenAI</button>
-          <button class="btn btn-outline" data-preset="default">恢复服务端默认</button>
+      <div class="container-wide" style="max-width:880px;">
+        <div class="page-header" style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h1>模型聚合中心</h1>
+            <p>管理多个官方站点、第三方中转站或本地 Ollama，每个站点支持多模型与聚合容灾自动切换。</p>
+          </div>
+          <button class="btn btn-primary" id="addProviderBtn">＋ 新增站点 / 中转站</button>
         </div>
 
-        <div class="card">
-          <div class="form-group">
-            <label for="byokBaseUrl">Base URL</label>
-            <input class="input" id="byokBaseUrl" type="text" placeholder="例如 https://api.deepseek.com" />
-            <div class="form-hint">自动补全 /v1/chat/completions。公网演示模式已启用 SSRF 防护，仅允许公网地址。</div>
-          </div>
-          <div class="form-group">
-            <label for="byokApiKey">API Key</label>
-            <input class="input" id="byokApiKey" type="password" placeholder="sk-..." />
-          </div>
-          <div class="form-group">
-            <label for="byokModel">Model 名称</label>
-            <input class="input" id="byokModel" type="text" placeholder="例如 deepseek-chat / qwen-plus / gpt-4o-mini" />
-          </div>
-          <div class="btn-group">
-            <button class="btn btn-primary" id="saveByokBtn">保存配置</button>
-            <button class="btn btn-outline" id="testByokBtn">测试连接</button>
-          </div>
-          <div class="status-banner" id="byokStatus"></div>
+        <div class="notice" style="padding:10px 14px;font-size:12.5px;">
+          <strong>隐私说明：</strong>所有站点与 API Key <strong>仅保存在当前浏览器 localStorage</strong>，随本次推理透传，服务端<strong>绝不写入数据库、Checkpoint、Redis 或日志</strong>。
         </div>
+
+        <div class="seg-control" id="modeControl">
+          <button class="seg-btn" data-mode="single">单模型直连</button>
+          <button class="seg-btn" data-mode="aggregate-failover">聚合容灾池 (Failover)</button>
+          <button class="seg-btn" data-mode="default">服务端默认</button>
+        </div>
+
+        <div class="pool-card" id="poolCard" style="display:none;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>
+              <div class="section-title">聚合容灾调度链</div>
+              <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">按顺序调用，遇到 429 限流、5xx 或超时自动切换到下一个可用站点 / 模型。</div>
+            </div>
+            <span class="kind-badge official" id="poolCountBadge">0 节点</span>
+          </div>
+          <div class="pool-list" id="poolList"></div>
+          <div class="pool-add-row">
+            <select class="select" id="poolProviderSelect"></select>
+            <select class="select" id="poolModelSelect" style="min-width:170px;font-family:var(--mono);"></select>
+            <button class="btn btn-outline btn-sm" id="addPoolItemBtn">＋ 加入容灾链</button>
+          </div>
+        </div>
+
+        <div class="section-head">
+          <div>
+            <span class="section-title">站点与中转站</span>
+            <span class="section-sub" id="providerCountSub">0 个站点</span>
+          </div>
+        </div>
+        <div class="provider-list" id="providerList"></div>
       </div>
     </section>
   </main>
 
+  <!-- Provider Add/Edit Modal -->
+  <div class="modal-backdrop" id="providerModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modalTitle">新增站点 / 中转站</h2>
+        <button class="icon-btn" id="closeModalBtn">✕</button>
+      </div>
+      <div class="preset-row" style="margin-bottom:14px;">
+        <button class="btn btn-outline btn-sm" data-tpl="deepseek">DeepSeek 官方</button>
+        <button class="btn btn-outline btn-sm" data-tpl="qwen">通义千问</button>
+        <button class="btn btn-outline btn-sm" data-tpl="openai">OpenAI 官方</button>
+        <button class="btn btn-outline btn-sm" data-tpl="relay">自定义中转站</button>
+        <button class="btn btn-outline btn-sm" data-tpl="ollama">本地 Ollama</button>
+      </div>
+      <div class="form-row-2">
+        <div class="form-group">
+          <label for="mName">站点名称</label>
+          <input class="input" id="mName" type="text" placeholder="例如 DeepSeek 官方 / 我的中转站" />
+        </div>
+        <div class="form-group">
+          <label for="mKind">站点类型</label>
+          <select class="input" id="mKind">
+            <option value="official">官方 API</option>
+            <option value="relay">中转站 (Relay)</option>
+            <option value="local">本地模型</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="mBaseUrl">Base URL</label>
+        <input class="input" id="mBaseUrl" type="text" placeholder="例如 https://api.deepseek.com 或中转站地址" />
+        <div class="form-hint">自动补全 /v1/chat/completions 与 /v1/models。公网演示模式启用 SSRF 防护。</div>
+      </div>
+      <div class="form-group">
+        <label for="mApiKey">API Key</label>
+        <div class="key-input-wrap">
+          <input class="input" id="mApiKey" type="password" placeholder="sk-...（本地 Ollama 可留空）" />
+          <button class="btn btn-outline btn-sm" id="toggleKeyVisBtn" type="button" style="flex-shrink:0;">显示</button>
+        </div>
+      </div>
+      <div class="form-group">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <label for="mModels" style="margin:0;">模型列表（逗号分隔）</label>
+          <button class="btn btn-outline btn-sm" id="modalFetchBtn" type="button">↻ 拉取 /v1/models</button>
+        </div>
+        <input class="input" id="mModels" type="text" style="font-family:var(--mono);font-size:12.5px;" placeholder="deepseek-chat, deepseek-reasoner" />
+        <div class="status-banner" id="modalStatus"></div>
+      </div>
+      <div class="btn-group" style="justify-content:flex-end;">
+        <button class="btn btn-outline" id="cancelModalBtn" type="button">取消</button>
+        <button class="btn btn-primary" id="saveProviderBtn" type="button">保存站点</button>
+      </div>
+    </div>
+  </div>
+
   <script>
-    const BYOK_KEY = 'opspilot_byok_config';
+    const LEGACY_BYOK_KEY = 'opspilot_byok_config';
+    const HUB_KEY = 'opspilot_provider_hub_v1';
     const THEME_KEY = 'opspilot_theme';
-    const VIEW_TITLES = { chat: '排障工作台', tools: 'MCP 工具目录', eval: '评测基准', settings: '模型配置' };
+    const VIEW_TITLES = { chat: '排障工作台', tools: 'MCP 工具目录', eval: '评测基准', settings: '模型聚合中心' };
 
     let healthInfo = null;
     let allTools = [];
@@ -780,29 +1062,124 @@
     let currentRunId = null;
     let lastEventId = null;
     let streaming = false;
+    let hubState = null;
+    let editingProviderId = null;
+    const providerFeedback = {};
+    const providerDiscovered = {};
 
-    const PRESETS = {
-      deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
-      qwen: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-      openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' }
+    const TEMPLATES = {
+      deepseek: { name: 'DeepSeek 官方', kind: 'official', baseUrl: 'https://api.deepseek.com', models: ['deepseek-chat', 'deepseek-reasoner'] },
+      qwen: { name: '通义千问 DashScope', kind: 'official', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', models: ['qwen-plus', 'qwen-max', 'qwen-turbo'] },
+      openai: { name: 'OpenAI 官方', kind: 'official', baseUrl: 'https://api.openai.com/v1', models: ['gpt-4o-mini', 'gpt-4o'] },
+      relay: { name: '自定义中转站', kind: 'relay', baseUrl: 'https://', models: [] },
+      ollama: { name: '本地 Ollama', kind: 'local', baseUrl: 'http://localhost:11434', models: ['qwen3:4b', 'qwen3:1.7b'] }
     };
 
-    function getByok() {
-      try { return JSON.parse(localStorage.getItem(BYOK_KEY) || 'null'); } catch { return null; }
+    const KIND_LABELS = { official: '官方', relay: '中转站', local: '本地' };
+
+    function uid() {
+      return 'prov_' + Math.random().toString(36).slice(2, 10);
     }
-    function setByok(cfg) {
-      if (cfg && cfg.baseUrl && cfg.model) localStorage.setItem(BYOK_KEY, JSON.stringify(cfg));
-      else localStorage.removeItem(BYOK_KEY);
+
+    function detectProviderMeta(baseUrl) {
+      const u = (baseUrl || '').toLowerCase();
+      if (u.includes('deepseek')) return { name: 'DeepSeek 官方', kind: 'official' };
+      if (u.includes('dashscope') || u.includes('aliyuncs')) return { name: '通义千问 DashScope', kind: 'official' };
+      if (u.includes('api.openai.com')) return { name: 'OpenAI 官方', kind: 'official' };
+      if (u.includes('localhost') || u.includes('127.0.0.1') || u.includes(':11434')) return { name: '本地 Ollama', kind: 'local' };
+      try {
+        return { name: new URL(baseUrl).host, kind: 'relay' };
+      } catch {
+        return { name: '自定义站点', kind: 'relay' };
+      }
+    }
+
+    function loadHub() {
+      try {
+        const raw = localStorage.getItem(HUB_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.providers)) {
+            if (!Array.isArray(parsed.aggregatePool)) parsed.aggregatePool = [];
+            if (!parsed.mode) parsed.mode = 'default';
+            return parsed;
+          }
+        }
+      } catch {}
+
+      // Auto-migrate legacy single BYOK config losslessly
+      const state = {
+        mode: 'default',
+        providers: [],
+        activeProviderId: null,
+        activeModel: null,
+        aggregatePool: []
+      };
+      try {
+        const legacy = JSON.parse(localStorage.getItem(LEGACY_BYOK_KEY) || 'null');
+        if (legacy && legacy.baseUrl && legacy.model) {
+          const meta = detectProviderMeta(legacy.baseUrl);
+          const id = uid();
+          state.providers.push({
+            id,
+            name: meta.name,
+            kind: meta.kind,
+            baseUrl: legacy.baseUrl,
+            apiKey: legacy.apiKey || '',
+            models: [legacy.model],
+            enabled: true
+          });
+          state.mode = 'single';
+          state.activeProviderId = id;
+          state.activeModel = legacy.model;
+          state.aggregatePool = [{ providerId: id, model: legacy.model }];
+          localStorage.setItem(HUB_KEY, JSON.stringify(state));
+        }
+      } catch {}
+      return state;
+    }
+
+    function saveHub() {
+      localStorage.setItem(HUB_KEY, JSON.stringify(hubState));
       refreshModelChip();
     }
-    function byokHeaders() {
-      const cfg = getByok();
-      if (!cfg || !cfg.baseUrl || !cfg.model) return {};
-      return {
-        'X-LLM-Base-Url': cfg.baseUrl,
-        'X-LLM-Api-Key': cfg.apiKey || '',
-        'X-LLM-Model': cfg.model
-      };
+
+    function findProvider(id) {
+      return (hubState.providers || []).find(p => p.id === id) || null;
+    }
+
+    function buildLlmRoutingPayload() {
+      if (!hubState || hubState.mode === 'default') return null;
+      if (hubState.mode === 'single') {
+        const p = findProvider(hubState.activeProviderId);
+        const model = hubState.activeModel || (p && p.models && p.models[0]);
+        if (!p || !p.enabled || !p.baseUrl || !model) return null;
+        return {
+          routingMode: 'single',
+          endpoints: [{
+            providerName: p.name,
+            baseUrl: p.baseUrl,
+            apiKey: p.apiKey || '',
+            model
+          }]
+        };
+      }
+      if (hubState.mode === 'aggregate-failover') {
+        const endpoints = [];
+        for (const item of (hubState.aggregatePool || [])) {
+          const p = findProvider(item.providerId);
+          if (!p || !p.enabled || !p.baseUrl || !item.model) continue;
+          endpoints.push({
+            providerName: p.name,
+            baseUrl: p.baseUrl,
+            apiKey: p.apiKey || '',
+            model: item.model
+          });
+        }
+        if (!endpoints.length) return null;
+        return { routingMode: 'aggregate-failover', endpoints };
+      }
+      return null;
     }
 
     function applyTheme(t) {
@@ -812,15 +1189,26 @@
     }
 
     function refreshModelChip() {
-      const cfg = getByok();
       const chip = document.getElementById('modelChipText');
       const tag = document.getElementById('navByokTag');
-      if (cfg && cfg.baseUrl && cfg.model) {
-        chip.textContent = `BYOK · ${cfg.model}`;
-        tag.textContent = '已配';
-      } else {
+      if (!hubState || hubState.mode === 'default') {
         chip.textContent = healthInfo ? `默认 · ${healthInfo.llmMode}` : '加载中...';
-        tag.textContent = 'BYOK';
+        tag.textContent = `${hubState ? hubState.providers.length : 0} 站`;
+        return;
+      }
+      if (hubState.mode === 'aggregate-failover') {
+        const validCount = (buildLlmRoutingPayload()?.endpoints || []).length;
+        chip.textContent = `聚合池 · ${validCount} 节点`;
+        tag.textContent = `聚合(${validCount})`;
+        return;
+      }
+      const p = findProvider(hubState.activeProviderId);
+      if (p && hubState.activeModel) {
+        chip.textContent = `${p.name} · ${hubState.activeModel}`;
+        tag.textContent = `${hubState.providers.length} 站`;
+      } else {
+        chip.textContent = healthInfo ? `默认 · ${healthInfo.llmMode}` : '未选模型';
+        tag.textContent = '待配';
       }
     }
 
@@ -856,14 +1244,9 @@
       }
       document.getElementById('sidebarStatus').textContent = `${health.persistenceBackend} · ${health.streamBackend}`;
       document.getElementById('navToolCount').textContent = String(tools.length);
+      hubState = loadHub();
       refreshModelChip();
-
-      const cfg = getByok();
-      if (cfg) {
-        document.getElementById('byokBaseUrl').value = cfg.baseUrl || '';
-        document.getElementById('byokApiKey').value = cfg.apiKey || '';
-        document.getElementById('byokModel').value = cfg.model || '';
-      }
+      renderHub();
 
       renderTools();
       renderScenarios();
@@ -959,6 +1342,8 @@
       } else if (evt.type === 'THOUGHT') {
         if (evt.node === 'memory_recall') {
           appendStepCard('记忆', 'mem', p.thought || '召回历史复盘', `${p.recalledCount || 0} 条`, p);
+        } else if (evt.node === 'llm_failover') {
+          appendStepCard('容灾切换', 'tool', p.thought || '已自动切换备用模型节点', `尝试 ${p.attemptedCount || 2} 个`, p);
         } else {
           appendStepCard('推理', '', p.thought || '分析证据...', p.totalTokens ? `${p.totalTokens} tok` : '', p);
         }
@@ -1052,10 +1437,14 @@
       streamEl.innerHTML = '';
       appendUserBubble(msg || incidentId);
 
+      const llmRouting = buildLlmRoutingPayload();
+      const body = { incidentId, alertMessage: msg };
+      if (llmRouting) body.llmRouting = llmRouting;
+
       const resp = await fetch('/api/runs', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...byokHeaders() },
-        body: JSON.stringify({ incidentId, alertMessage: msg })
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
       }).then(r => r.json());
       openStream(resp.runId);
     }
@@ -1241,49 +1630,447 @@
       } finally { btn.disabled = false; btn.textContent = '运行 30 用例对比评测'; }
     };
 
-    // BYOK Settings
-    document.querySelectorAll('[data-preset]').forEach(btn => {
-      btn.onclick = () => {
-        const key = btn.dataset.preset;
-        if (key === 'default') {
-          document.getElementById('byokBaseUrl').value = '';
-          document.getElementById('byokApiKey').value = '';
-          document.getElementById('byokModel').value = '';
-          setByok(null);
-          showByokBanner('已恢复使用服务端默认模型配置', true);
-          return;
-        }
-        const p = PRESETS[key];
-        document.getElementById('byokBaseUrl').value = p.baseUrl;
-        document.getElementById('byokModel').value = p.model;
-      };
-    });
+    // ===== CC-Switch Style Multi-Site / Relay Model Hub =====
+    function renderHub() {
+      if (!hubState) return;
+      document.querySelectorAll('#modeControl .seg-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.mode === hubState.mode);
+      });
+      document.getElementById('poolCard').style.display = hubState.mode === 'aggregate-failover' ? 'block' : 'none';
+      document.getElementById('providerCountSub').textContent = `${hubState.providers.length} 个站点`;
+      renderPoolCard();
+      renderProviderList();
+      refreshModelChip();
+    }
 
-    function showByokBanner(msg, ok) {
-      const el = document.getElementById('byokStatus');
+    function renderPoolCard() {
+      const list = document.getElementById('poolList');
+      const validItems = hubState.aggregatePool.filter(it => findProvider(it.providerId));
+      if (validItems.length !== hubState.aggregatePool.length) {
+        hubState.aggregatePool = validItems;
+        saveHub();
+      }
+      document.getElementById('poolCountBadge').textContent = `${hubState.aggregatePool.length} 节点`;
+      list.innerHTML = '';
+      if (!hubState.aggregatePool.length) {
+        list.innerHTML = '<div style="font-size:12.5px;color:var(--text-muted);padding:6px 2px;">暂未添加容灾节点，请在下方选择「站点 + 模型」加入调度链。</div>';
+      } else {
+        hubState.aggregatePool.forEach((it, idx) => {
+          const p = findProvider(it.providerId);
+          const row = document.createElement('div');
+          row.className = 'pool-item';
+          row.innerHTML = `
+            <div class="pool-left">
+              <span class="pool-idx ${idx === 0 ? '' : 'backup'}">${idx + 1}</span>
+              <strong style="font-size:13px;">${escapeHtml(p.name)}</strong>
+              <span class="kind-badge ${escapeHtml(p.kind || 'relay')}">${KIND_LABELS[p.kind] || '中转站'}</span>
+              <span class="pool-model">${escapeHtml(it.model)}</span>
+              ${idx === 0 ? '<span class="kind-badge official">主节点</span>' : '<span class="kind-badge">备节点</span>'}
+              ${!p.enabled ? '<span class="kind-badge" style="background:var(--red-soft);color:var(--red);">已停用</span>' : ''}
+            </div>
+            <div style="display:flex;gap:4px;">
+              <button class="btn btn-outline btn-sm" data-move="up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+              <button class="btn btn-outline btn-sm" data-move="down" ${idx === hubState.aggregatePool.length - 1 ? 'disabled' : ''}>↓</button>
+              <button class="btn btn-danger-ghost btn-sm" data-del="1">移除</button>
+            </div>
+          `;
+          row.querySelector('[data-move="up"]').onclick = () => {
+            if (idx === 0) return;
+            const tmp = hubState.aggregatePool[idx - 1];
+            hubState.aggregatePool[idx - 1] = hubState.aggregatePool[idx];
+            hubState.aggregatePool[idx] = tmp;
+            saveHub(); renderHub();
+          };
+          row.querySelector('[data-move="down"]').onclick = () => {
+            if (idx >= hubState.aggregatePool.length - 1) return;
+            const tmp = hubState.aggregatePool[idx + 1];
+            hubState.aggregatePool[idx + 1] = hubState.aggregatePool[idx];
+            hubState.aggregatePool[idx] = tmp;
+            saveHub(); renderHub();
+          };
+          row.querySelector('[data-del]').onclick = () => {
+            hubState.aggregatePool.splice(idx, 1);
+            saveHub(); renderHub();
+          };
+          list.appendChild(row);
+        });
+      }
+
+      const pSel = document.getElementById('poolProviderSelect');
+      const prevPid = pSel.value;
+      pSel.innerHTML = '';
+      if (!hubState.providers.length) {
+        pSel.innerHTML = '<option value="">请先新增站点</option>';
+        document.getElementById('poolModelSelect').innerHTML = '<option value="">无模型</option>';
+        document.getElementById('addPoolItemBtn').disabled = true;
+        return;
+      }
+      hubState.providers.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.name + (p.enabled ? '' : ' (停用)');
+        pSel.appendChild(opt);
+      });
+      if (prevPid && findProvider(prevPid)) pSel.value = prevPid;
+      updatePoolModelOptions();
+    }
+
+    function updatePoolModelOptions() {
+      const p = findProvider(document.getElementById('poolProviderSelect').value);
+      const mSel = document.getElementById('poolModelSelect');
+      mSel.innerHTML = '';
+      if (!p || !(p.models || []).length) {
+        mSel.innerHTML = '<option value="">请先添加模型</option>';
+        document.getElementById('addPoolItemBtn').disabled = true;
+        return;
+      }
+      p.models.forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m; opt.textContent = m;
+        mSel.appendChild(opt);
+      });
+      document.getElementById('addPoolItemBtn').disabled = false;
+    }
+
+    function renderProviderList() {
+      const container = document.getElementById('providerList');
+      container.innerHTML = '';
+      if (!hubState.providers.length) {
+        container.innerHTML = `
+          <div class="card" style="text-align:center;padding:34px 20px;color:var(--text-secondary);">
+            <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px;">还没有配置任何模型站点</div>
+            <div style="font-size:13px;margin-bottom:14px;">点击右上角「新增站点 / 中转站」，支持官方 API、第三方中转站及本地 Ollama。</div>
+            <button class="btn btn-primary" id="emptyAddBtn">＋ 新增第一个站点</button>
+          </div>
+        `;
+        document.getElementById('emptyAddBtn').onclick = () => openProviderModal(null);
+        return;
+      }
+
+      hubState.providers.forEach(p => {
+        const isCurrentSingle = hubState.mode === 'single' && hubState.activeProviderId === p.id;
+        const card = document.createElement('div');
+        card.className = 'provider-card' + (isCurrentSingle ? ' is-active' : '') + (p.enabled ? '' : ' is-disabled');
+
+        const fb = providerFeedback[p.id];
+        const disc = providerDiscovered[p.id];
+
+        const modelsHtml = (p.models || []).map(m => {
+          const isSel = isCurrentSingle && hubState.activeModel === m;
+          const inPool = hubState.aggregatePool.some(it => it.providerId === p.id && it.model === m);
+          return `
+            <span class="model-pill ${isSel ? 'selected' : ''}" data-pick-model="${escapeHtml(m)}" title="点击设为当前单模型">
+              ${isSel ? '✓ ' : ''}${escapeHtml(m)}
+              ${hubState.mode === 'aggregate-failover'
+                ? `<button class="pill-act" data-pool-add="${escapeHtml(m)}" title="${inPool ? '已在容灾链' : '加入容灾链'}">${inPool ? '●' : '+池'}</button>`
+                : ''}
+              <button class="pill-act" data-rm-model="${escapeHtml(m)}" title="移除模型">×</button>
+            </span>
+          `;
+        }).join('');
+
+        let discHtml = '';
+        if (disc && disc.length) {
+          discHtml = `
+            <div class="discovered-box">
+              <div class="discovered-head">
+                <span>发现 ${disc.length} 个模型（点击加入站点）</span>
+                <div style="display:flex;gap:6px;">
+                  <button class="btn btn-outline btn-sm" data-disc-all="1">全部添加</button>
+                  <button class="btn btn-outline btn-sm" data-disc-close="1">收起</button>
+                </div>
+              </div>
+              <div class="discovered-list">
+                ${disc.map(dm => {
+                  const added = (p.models || []).includes(dm);
+                  return `<button class="disc-chip ${added ? 'added' : ''}" data-disc-pick="${escapeHtml(dm)}">${added ? '✓ ' : '+ '}${escapeHtml(dm)}</button>`;
+                }).join('')}
+              </div>
+            </div>
+          `;
+        }
+
+        card.innerHTML = `
+          <div class="provider-top">
+            <div class="provider-identity">
+              <span class="provider-name">${escapeHtml(p.name)}</span>
+              <span class="kind-badge ${escapeHtml(p.kind || 'relay')}">${KIND_LABELS[p.kind] || '中转站'}</span>
+              ${isCurrentSingle ? '<span class="kind-badge official">当前使用</span>' : ''}
+            </div>
+            <div class="provider-actions">
+              <label class="switch" title="${p.enabled ? '已启用' : '已停用'}">
+                <input type="checkbox" data-toggle-enable="1" ${p.enabled ? 'checked' : ''} />
+                <span class="slider"></span>
+              </label>
+              <button class="btn btn-outline btn-sm" data-test="1">测试</button>
+              <button class="btn btn-outline btn-sm" data-edit="1">编辑</button>
+              <button class="btn btn-danger-ghost btn-sm" data-delete="1">删除</button>
+            </div>
+          </div>
+          <div class="provider-meta">
+            <span>${escapeHtml(p.baseUrl)}</span>
+            <span class="key-status"><span class="dot ${p.apiKey ? 'ok' : (p.kind === 'local' ? 'ok' : 'warn')}"></span>${p.apiKey ? '已配置 API Key' : (p.kind === 'local' ? '免 Key' : '未填写 Key')}</span>
+          </div>
+          <div class="models-area">
+            <div class="pill-wrap">${modelsHtml || '<span style="font-size:12px;color:var(--text-muted);">暂无模型，请手动添加或点击拉取</span>'}</div>
+            <div class="model-add-row">
+              <input class="input" data-new-model="1" type="text" placeholder="输入模型 ID 回车添加..." />
+              <button class="btn btn-outline btn-sm" data-add-model="1">＋ 添加模型</button>
+              <button class="btn btn-outline btn-sm" data-fetch="1">↻ 拉取站点模型 (/v1/models)</button>
+            </div>
+            ${discHtml}
+            ${fb ? `<div class="status-banner ${fb.ok ? 'ok' : 'err'}" style="display:block;">${escapeHtml(fb.msg)}</div>` : ''}
+          </div>
+        `;
+
+        card.querySelector('[data-toggle-enable]').onchange = e => {
+          p.enabled = e.target.checked;
+          saveHub(); renderHub();
+        };
+        card.querySelector('[data-edit]').onclick = () => openProviderModal(p.id);
+        card.querySelector('[data-delete]').onclick = () => {
+          hubState.providers = hubState.providers.filter(x => x.id !== p.id);
+          hubState.aggregatePool = hubState.aggregatePool.filter(it => it.providerId !== p.id);
+          if (hubState.activeProviderId === p.id) {
+            const fallback = hubState.providers[0];
+            hubState.activeProviderId = fallback ? fallback.id : null;
+            hubState.activeModel = fallback && fallback.models[0] ? fallback.models[0] : null;
+          }
+          delete providerFeedback[p.id];
+          delete providerDiscovered[p.id];
+          saveHub(); renderHub();
+        };
+
+        card.querySelector('[data-test]').onclick = async () => {
+          const targetModel = (isCurrentSingle && hubState.activeModel) || (p.models && p.models[0]) || '';
+          if (!targetModel) {
+            providerFeedback[p.id] = { ok: false, msg: '请先添加至少一个模型再测试连接' };
+            renderProviderList(); return;
+          }
+          providerFeedback[p.id] = { ok: true, msg: `正在测试 ${targetModel}...` };
+          renderProviderList();
+          const res = await fetch('/api/llm/test-connection', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ providerName: p.name, baseUrl: p.baseUrl, apiKey: p.apiKey || '', model: targetModel })
+          }).then(r => r.json());
+          providerFeedback[p.id] = { ok: !!res.ok, msg: res.message || (res.ok ? '连接成功' : '连接失败') };
+          renderProviderList();
+        };
+
+        const addModelInput = card.querySelector('[data-new-model]');
+        const doAddModel = () => {
+          const val = addModelInput.value.trim();
+          if (!val) return;
+          if (!Array.isArray(p.models)) p.models = [];
+          if (!p.models.includes(val)) p.models.push(val);
+          if (!hubState.activeProviderId) {
+            hubState.activeProviderId = p.id;
+            hubState.activeModel = val;
+          }
+          saveHub(); renderHub();
+        };
+        card.querySelector('[data-add-model]').onclick = doAddModel;
+        addModelInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doAddModel(); } });
+
+        card.querySelector('[data-fetch]').onclick = async () => {
+          providerFeedback[p.id] = { ok: true, msg: '正在拉取 /v1/models...' };
+          renderProviderList();
+          const res = await fetch('/api/llm/models', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ baseUrl: p.baseUrl, apiKey: p.apiKey || '' })
+          }).then(r => r.json());
+          if (res.ok) {
+            providerDiscovered[p.id] = res.models || [];
+            providerFeedback[p.id] = { ok: true, msg: res.message || `已拉取 ${res.count} 个模型` };
+          } else {
+            providerFeedback[p.id] = { ok: false, msg: res.message || '拉取模型失败' };
+          }
+          renderProviderList();
+        };
+
+        card.querySelectorAll('[data-pick-model]').forEach(el => {
+          el.onclick = e => {
+            if (e.target.closest('button')) return;
+            hubState.mode = 'single';
+            hubState.activeProviderId = p.id;
+            hubState.activeModel = el.dataset.pickModel;
+            p.enabled = true;
+            saveHub(); renderHub();
+          };
+        });
+        card.querySelectorAll('[data-rm-model]').forEach(btn => {
+          btn.onclick = e => {
+            e.stopPropagation();
+            const m = btn.dataset.rmModel;
+            p.models = (p.models || []).filter(x => x !== m);
+            hubState.aggregatePool = hubState.aggregatePool.filter(it => !(it.providerId === p.id && it.model === m));
+            if (hubState.activeProviderId === p.id && hubState.activeModel === m) {
+              hubState.activeModel = p.models[0] || null;
+            }
+            saveHub(); renderHub();
+          };
+        });
+        card.querySelectorAll('[data-pool-add]').forEach(btn => {
+          btn.onclick = e => {
+            e.stopPropagation();
+            const m = btn.dataset.poolAdd;
+            if (!hubState.aggregatePool.some(it => it.providerId === p.id && it.model === m)) {
+              hubState.aggregatePool.push({ providerId: p.id, model: m });
+              saveHub(); renderHub();
+            }
+          };
+        });
+        card.querySelectorAll('[data-disc-pick]').forEach(btn => {
+          btn.onclick = () => {
+            const m = btn.dataset.discPick;
+            if (!Array.isArray(p.models)) p.models = [];
+            if (!p.models.includes(m)) {
+              p.models.push(m);
+              if (!hubState.activeModel && hubState.activeProviderId === p.id) hubState.activeModel = m;
+              saveHub(); renderHub();
+            }
+          };
+        });
+        const allBtn = card.querySelector('[data-disc-all]');
+        if (allBtn) {
+          allBtn.onclick = () => {
+            if (!Array.isArray(p.models)) p.models = [];
+            (providerDiscovered[p.id] || []).forEach(m => { if (!p.models.includes(m)) p.models.push(m); });
+            delete providerDiscovered[p.id];
+            saveHub(); renderHub();
+          };
+        }
+        const closeBtn = card.querySelector('[data-disc-close]');
+        if (closeBtn) {
+          closeBtn.onclick = () => { delete providerDiscovered[p.id]; renderProviderList(); };
+        }
+
+        container.appendChild(card);
+      });
+    }
+
+    function openProviderModal(id) {
+      editingProviderId = id;
+      const modal = document.getElementById('providerModal');
+      document.getElementById('modalStatus').style.display = 'none';
+      document.getElementById('mApiKey').type = 'password';
+      document.getElementById('toggleKeyVisBtn').textContent = '显示';
+      if (id) {
+        const p = findProvider(id);
+        document.getElementById('modalTitle').textContent = '编辑站点 / 中转站';
+        document.getElementById('mName').value = p.name || '';
+        document.getElementById('mKind').value = p.kind || 'relay';
+        document.getElementById('mBaseUrl').value = p.baseUrl || '';
+        document.getElementById('mApiKey').value = p.apiKey || '';
+        document.getElementById('mModels').value = (p.models || []).join(', ');
+      } else {
+        document.getElementById('modalTitle').textContent = '新增站点 / 中转站';
+        document.getElementById('mName').value = '';
+        document.getElementById('mKind').value = 'relay';
+        document.getElementById('mBaseUrl').value = '';
+        document.getElementById('mApiKey').value = '';
+        document.getElementById('mModels').value = '';
+      }
+      modal.classList.add('open');
+    }
+
+    function closeProviderModal() {
+      document.getElementById('providerModal').classList.remove('open');
+      editingProviderId = null;
+    }
+
+    function showModalStatus(msg, ok) {
+      const el = document.getElementById('modalStatus');
       el.className = 'status-banner ' + (ok ? 'ok' : 'err');
+      el.style.display = 'block';
       el.textContent = msg;
     }
 
-    document.getElementById('saveByokBtn').onclick = () => {
-      const baseUrl = document.getElementById('byokBaseUrl').value.trim();
-      const apiKey = document.getElementById('byokApiKey').value.trim();
-      const model = document.getElementById('byokModel').value.trim();
-      if (!baseUrl || !model) { showByokBanner('请填写 Base URL 和 Model 名称', false); return; }
-      setByok({ baseUrl, apiKey, model });
-      showByokBanner(`已保存至浏览器本地（${model}），下一次排障立即生效。`, true);
+    document.querySelectorAll('#modeControl .seg-btn').forEach(btn => {
+      btn.onclick = () => {
+        hubState.mode = btn.dataset.mode;
+        saveHub(); renderHub();
+      };
+    });
+    document.getElementById('poolProviderSelect').onchange = updatePoolModelOptions;
+    document.getElementById('addPoolItemBtn').onclick = () => {
+      const providerId = document.getElementById('poolProviderSelect').value;
+      const model = document.getElementById('poolModelSelect').value;
+      if (!providerId || !model) return;
+      if (!hubState.aggregatePool.some(it => it.providerId === providerId && it.model === model)) {
+        hubState.aggregatePool.push({ providerId, model });
+        saveHub(); renderHub();
+      }
     };
 
-    document.getElementById('testByokBtn').onclick = async () => {
-      const baseUrl = document.getElementById('byokBaseUrl').value.trim();
-      const apiKey = document.getElementById('byokApiKey').value.trim();
-      const model = document.getElementById('byokModel').value.trim();
-      showByokBanner('正在测试连接...', true);
-      const res = await fetch('/api/llm/test-connection', {
+    document.getElementById('addProviderBtn').onclick = () => openProviderModal(null);
+    document.getElementById('closeModalBtn').onclick = closeProviderModal;
+    document.getElementById('cancelModalBtn').onclick = closeProviderModal;
+    document.getElementById('providerModal').onclick = e => { if (e.target.id === 'providerModal') closeProviderModal(); };
+
+    document.getElementById('toggleKeyVisBtn').onclick = () => {
+      const inp = document.getElementById('mApiKey');
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      document.getElementById('toggleKeyVisBtn').textContent = show ? '隐藏' : '显示';
+    };
+
+    document.querySelectorAll('[data-tpl]').forEach(btn => {
+      btn.onclick = () => {
+        const t = TEMPLATES[btn.dataset.tpl];
+        if (!t) return;
+        document.getElementById('mName').value = t.name;
+        document.getElementById('mKind').value = t.kind;
+        document.getElementById('mBaseUrl').value = t.baseUrl;
+        document.getElementById('mModels').value = t.models.join(', ');
+      };
+    });
+
+    document.getElementById('modalFetchBtn').onclick = async () => {
+      const baseUrl = document.getElementById('mBaseUrl').value.trim();
+      const apiKey = document.getElementById('mApiKey').value.trim();
+      if (!baseUrl) { showModalStatus('请先填写 Base URL', false); return; }
+      showModalStatus('正在拉取 /v1/models...', true);
+      const res = await fetch('/api/llm/models', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ baseUrl, apiKey, model })
+        body: JSON.stringify({ baseUrl, apiKey })
       }).then(r => r.json());
-      showByokBanner(res.message || (res.ok ? '连接成功' : '连接失败'), !!res.ok);
+      if (res.ok && Array.isArray(res.models) && res.models.length) {
+        const cur = document.getElementById('mModels').value.split(',').map(s => s.trim()).filter(Boolean);
+        const merged = [...new Set([...cur, ...res.models.slice(0, 20)])];
+        document.getElementById('mModels').value = merged.join(', ');
+        showModalStatus(res.message + (res.models.length > 20 ? '（弹窗先填入前 20 个，保存后可在卡片拉取全部）' : ''), true);
+      } else {
+        showModalStatus(res.message || '未获取到模型列表', !!res.ok);
+      }
+    };
+
+    document.getElementById('saveProviderBtn').onclick = () => {
+      const name = document.getElementById('mName').value.trim();
+      const kind = document.getElementById('mKind').value;
+      const baseUrl = document.getElementById('mBaseUrl').value.trim();
+      const apiKey = document.getElementById('mApiKey').value.trim();
+      const models = [...new Set(document.getElementById('mModels').value.split(',').map(s => s.trim()).filter(Boolean))];
+      if (!name || !baseUrl) { showModalStatus('请填写站点名称和 Base URL', false); return; }
+
+      if (editingProviderId) {
+        const p = findProvider(editingProviderId);
+        if (p) {
+          p.name = name; p.kind = kind; p.baseUrl = baseUrl; p.apiKey = apiKey; p.models = models;
+        }
+      } else {
+        const id = uid();
+        hubState.providers.push({ id, name, kind, baseUrl, apiKey, models, enabled: true });
+        if (hubState.mode === 'default' && models.length) {
+          hubState.mode = 'single';
+          hubState.activeProviderId = id;
+          hubState.activeModel = models[0];
+        } else if (!hubState.activeProviderId && models.length) {
+          hubState.activeProviderId = id;
+          hubState.activeModel = models[0];
+        }
+      }
+      saveHub(); renderHub(); closeProviderModal();
     };
 
     init();

@@ -19,6 +19,7 @@ import com.opspilot.core.live.OpsTargetProperties;
 import com.opspilot.core.llm.DynamicByokLlmClient;
 import com.opspilot.core.llm.LlmClient;
 import com.opspilot.core.llm.LlmOverride;
+import com.opspilot.core.llm.LlmRoutingConfig;
 import com.opspilot.core.memory.LayeredMemoryService;
 import com.opspilot.core.memory.MemoryUpsertResult;
 import com.opspilot.core.observability.AgentTraceService;
@@ -173,28 +174,47 @@ public class OpsPilotController {
     ) {
         String incidentId = request == null ? "INC-001" : request.incidentId();
         String alertMessage = request == null ? null : request.alertMessage();
-        LlmOverride override = buildOverride(byokBaseUrl, byokApiKey, byokModel);
-        GraphState state = orchestrator.startRun(incidentId, alertMessage, override);
+        LlmRoutingConfig routing = null;
+        if (request != null && request.llmRouting() != null && request.llmRouting().isValid()) {
+            routing = request.llmRouting();
+        } else {
+            LlmOverride legacy = buildOverride(byokBaseUrl, byokApiKey, byokModel);
+            if (legacy != null) {
+                routing = LlmRoutingConfig.single(legacy);
+            }
+        }
+        GraphState state = orchestrator.startRun(incidentId, alertMessage, routing);
+        String activeMode = routing != null ? routing.formatModeLabel(llmClient.mode()) : llmClient.mode();
         return ResponseEntity.accepted().body(Map.of(
                 "runId", state.getRunId(),
                 "incidentId", state.getIncidentId() == null ? "" : state.getIncidentId(),
                 "status", state.getStatus().name(),
-                "llmMode", override != null ? "byok(" + override.model() + ")" : llmClient.mode()
+                "llmMode", activeMode
         ));
     }
 
     @PostMapping("/llm/test-connection")
     public ResponseEntity<Map<String, Object>> testByokConnection(@RequestBody(required = false) ByokTestRequest request) {
-        LlmOverride override = request == null ? null : new LlmOverride(request.baseUrl(), request.apiKey(), request.model());
+        LlmOverride override = request == null ? null
+                : new LlmOverride(request.providerName(), request.baseUrl(), request.apiKey(), request.model());
         Map<String, Object> result = byokLlmClient.testConnection(override);
         return ResponseEntity.ok(result);
+    }
+
+    @PostMapping("/llm/models")
+    public ResponseEntity<Map<String, Object>> fetchModels(@RequestBody(required = false) ModelsFetchRequest request) {
+        if (request == null) {
+            return ResponseEntity.ok(Map.of("ok", false, "models", List.of(), "count", 0, "latencyMs", 0,
+                    "message", "请提供站点 Base URL"));
+        }
+        return ResponseEntity.ok(byokLlmClient.fetchModels(request.baseUrl(), request.apiKey()));
     }
 
     private LlmOverride buildOverride(String baseUrl, String apiKey, String model) {
         if (baseUrl == null || baseUrl.isBlank() || model == null || model.isBlank()) {
             return null;
         }
-        return new LlmOverride(baseUrl.trim(), apiKey == null ? "" : apiKey.trim(), model.trim());
+        return LlmOverride.of(baseUrl.trim(), apiKey == null ? "" : apiKey.trim(), model.trim());
     }
 
     @GetMapping("/runs/{runId}")
@@ -429,10 +449,13 @@ public class OpsPilotController {
         return ResponseEntity.ok(chaosLabService.injectRedisBigKeys(count, sizeKb));
     }
 
-    public record StartRunRequest(String incidentId, String alertMessage) {
+    public record StartRunRequest(String incidentId, String alertMessage, LlmRoutingConfig llmRouting) {
     }
 
-    public record ByokTestRequest(String baseUrl, String apiKey, String model) {
+    public record ByokTestRequest(String providerName, String baseUrl, String apiKey, String model) {
+    }
+
+    public record ModelsFetchRequest(String baseUrl, String apiKey) {
     }
 
     public record CreateMemoryRequest(
