@@ -1,0 +1,27 @@
+# Compiled / build outputs
+target/
+*.class
+*.jar
+*.war
+*.ear
+*.log
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# Environment & secrets
+.env
+.env.local
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Eval & benchmark outputs
+eval-outputs/
+*.tmp

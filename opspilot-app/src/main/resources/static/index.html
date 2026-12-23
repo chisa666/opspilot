@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpsPilot — 智能故障排查与应急处置 Agent 控制台</title>
+  <style>
+    :root {
+      --bg: #0b1020; --panel: #121a30; --panel-alt: #18223d; --border: #263252;
+      --text: #e6ecf8; --muted: #94a3c4; --accent: #4f8cff;
+      --green: #22c55e; --amber: #f59e0b; --red: #ef4444; --purple: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg); color: var(--text); min-height: 100vh;
+    }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 14px 24px; border-bottom: 1px solid var(--border); background: #0e1529;
+      flex-wrap: wrap; gap: 10px;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 18px; flex-wrap: wrap; }
+    .badge {
+      font-size: 11px; padding: 3px 8px; border-radius: 999px; white-space: nowrap;
+      background: rgba(79,140,255,0.16); color: #9ec0ff; border: 1px solid rgba(79,140,255,0.35);
+    }
+    .badge.ok { background: rgba(34,197,94,0.14); color: #86efac; border-color: rgba(34,197,94,0.35); }
+    .badge.warn { background: rgba(245,158,11,0.14); color: #fcd34d; border-color: rgba(245,158,11,0.35); }
+    .badge.risk { background: rgba(239,68,68,0.16); color: #fca5a5; border-color: rgba(239,68,68,0.35); }
+    main {
+      display: grid; grid-template-columns: 320px 1fr 340px; gap: 16px;
+      padding: 16px 24px; max-width: 1680px; margin: 0 auto;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0;
+    }
+    .card h2 {
+      margin: 0; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .scenario-item, .run-item {
+      padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px;
+      background: var(--panel-alt); cursor: pointer; transition: border-color 0.15s ease;
+    }
+    .scenario-item:hover, .scenario-item.active, .run-item:hover { border-color: var(--accent); }
+    .scenario-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; font-weight: 600; font-size: 12px; }
+    .scenario-title { font-size: 11px; color: var(--muted); line-height: 1.4; }
+    textarea, input[type="text"] {
+      width: 100%; border-radius: 8px; border: 1px solid var(--border);
+      background: #0b1122; color: var(--text); padding: 8px 10px; font-size: 13px;
+    }
+    textarea { min-height: 72px; resize: vertical; }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    button { border: none; border-radius: 8px; padding: 8px 12px; font-weight: 600; font-size: 12px; cursor: pointer; }
+    button.primary { background: var(--accent); color: #fff; flex: 1; }
+    button.secondary { background: var(--panel-alt); color: var(--text); border: 1px solid var(--border); }
+    button.approve { background: var(--green); color: #052e16; }
+    button.reject { background: var(--red); color: #fff; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .rag-banner {
+      display: none; padding: 10px 12px; border-radius: 8px;
+      background: rgba(79,140,255,0.12); border: 1px solid rgba(79,140,255,0.35);
+      font-size: 12px; color: #c7dcff; line-height: 1.5;
+    }
+    .timeline { display: flex; flex-direction: column; gap: 10px; max-height: 64vh; overflow-y: auto; padding-right: 4px; }
+    .event {
+      border: 1px solid var(--border); border-left: 3px solid var(--accent);
+      background: var(--panel-alt); border-radius: 8px; padding: 10px 12px; font-size: 13px;
+    }
+    .event.THOUGHT { border-left-color: var(--purple); }
+    .event.TOOL_CALLED { border-left-color: var(--amber); }
+    .event.TOOL_RESULT, .event.APPROVAL_RESOLVED, .event.FINAL_ANSWER, .event.RUN_COMPLETED { border-left-color: var(--green); }
+    .event.APPROVAL_REQUIRED {
+      border-left-color: var(--red); background: rgba(239,68,68,0.08); border-color: rgba(239,68,68,0.45);
+    }
+    .event.ERROR { border-left-color: var(--red); }
+    .event-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+    pre {
+      margin: 6px 0 0; padding: 8px; border-radius: 6px; background: #0a0f1d;
+      overflow-x: auto; font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word;
+    }
+    .tool-list, .run-list { max-height: 64vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 4px; }
+    .run-list { max-height: 200px; }
+    .tool-item { border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; background: var(--panel-alt); }
+    .tool-item.routed { border-color: var(--accent); background: rgba(79,140,255,0.1); }
+    .tool-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 600; word-break: break-all; }
+    .tool-desc { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+    .stats { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted); align-items: center; }
+    .hitl-actions { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
+    @media (max-width: 1150px) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>OpsPilot</span>
+      <span class="badge">M3 · Durable Checkpoints + Redis Stream</span>
+      <span class="badge ok" id="healthBadge">检查中...</span>
+    </div>
+    <div class="stats" id="runStats">等待启动排障任务</div>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>1. 模拟故障场景</h2>
+      <div id="scenarioList" style="display:flex;flex-direction:column;gap:6px;"></div>
+      <h2>2. 告警输入（可自定义）</h2>
+      <textarea id="alertInput" placeholder="选择左侧场景或输入自定义告警..."></textarea>
+      <div class="btn-row">
+        <button class="primary" id="startBtn">启动 Agent 排障</button>
+        <button class="secondary" id="routeBtn">测试路由</button>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
+        <h2>3. 最近运行（DB 持久化）</h2>
+        <button class="secondary" id="refreshRunsBtn" style="padding:3px 8px;font-size:11px;">刷新</button>
+      </div>
+      <div class="run-list" id="recentRunList"></div>
+    </section>
+
+    <section class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h2>实时排障事件流（SSE + Last-Event-ID + HITL）</h2>
+        <div class="btn-row">
+          <span class="badge" id="cpBadge">Checkpoints: 0</span>
+          <button class="secondary" id="replayBtn" disabled>模拟断线重连 (Last-Event-ID)</button>
+        </div>
+      </div>
+      <div class="rag-banner" id="ragBanner"></div>
+      <div class="timeline" id="timeline">
+        <div style="color:var(--muted);font-size:13px;">点击左侧「启动 Agent 排障」或点击一条历史运行记录，查看 Hybrid Tool RAG、Checkpoint 状态快照、HITL 人工审批与事件重放。</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h2>MCP 工具目录</h2>
+        <span class="badge" id="toolCountBadge">0 tools</span>
+      </div>
+      <input type="text" id="toolSearch" placeholder="按名称/分类/关键词过滤..." />
+      <div class="tool-list" id="toolList"></div>
+    </section>
+  </main>
+
+  <script>
+    let scenarios = [];
+    let allTools = [];
+    let routedToolSet = new Set();
+    let selectedScenarioId = null;
+    let activeSource = null;
+    let currentRunId = null;
+    let lastEventId = null;
+
+    async function init() {
+      const [health, scList, tools] = await Promise.all([
+        fetch('/api/health').then(r => r.json()),
+        fetch('/api/scenarios').then(r => r.json()),
+        fetch('/api/tools').then(r => r.json())
+      ]);
+      document.getElementById('healthBadge').textContent =
+        `${health.status} · DB:${health.persistenceBackend} · Stream:${health.streamBackend} · Lock:${health.lockBackend} · LLM:${health.llmMode}`;
+
+      scenarios = scList;
+      allTools = tools;
+      document.getElementById('toolCountBadge').textContent = `${tools.length} tools`;
+      renderScenarios();
+      renderTools();
+      await loadRecentRuns();
+      if (scenarios.length > 0) selectScenario(scenarios[0].incidentId);
+    }
+
+    async function loadRecentRuns() {
+      const runs = await fetch('/api/runs?limit=10').then(r => r.json());
+      const box = document.getElementById('recentRunList');
+      box.innerHTML = '';
+      if (!runs.length) {
+        box.innerHTML = '<div style="font-size:11px;color:var(--muted);">暂无历史记录</div>';
+        return;
+      }
+      for (const r of runs) {
+        const cls = r.status === 'COMPLETED' ? 'ok' : (r.status === 'WAITING_APPROVAL' ? 'warn' : (r.status === 'FAILED' ? 'risk' : ''));
+        const el = document.createElement('div');
+        el.className = 'run-item';
+        el.innerHTML = `
+          <div class="scenario-head">
+            <span>${escapeHtml(r.runId)} · ${escapeHtml(r.incidentId || 'CUSTOM')}</span>
+            <span class="badge ${cls}">${escapeHtml(r.status)}</span>
+          </div>
+          <div class="scenario-title">step=${r.stepCount} · tokens=${r.totalTokens}</div>
+        `;
+        el.onclick = () => inspectRun(r.runId);
+        box.appendChild(el);
+      }
+    }
+
+    async function inspectRun(runId) {
+      if (activeSource) { activeSource.close(); activeSource = null; }
+      currentRunId = runId;
+      lastEventId = null;
+      document.getElementById('timeline').innerHTML = '';
+      document.getElementById('replayBtn').disabled = false;
+      const [events, checkpoints] = await Promise.all([
+        fetch(`/api/runs/${runId}/events`).then(r => r.json()),
+        fetch(`/api/runs/${runId}/checkpoints`).then(r => r.json())
+      ]);
+      document.getElementById('cpBadge').textContent = `Checkpoints: ${checkpoints.length}`;
+      for (const evt of events) {
+        appendEvent(evt);
+        lastEventId = evt.eventId;
+      }
+    }
+
+    async function refreshCheckpoints(runId) {
+      if (!runId) return;
+      const cps = await fetch(`/api/runs/${runId}/checkpoints`).then(r => r.json());
+      document.getElementById('cpBadge').textContent = `Checkpoints: ${cps.length}`;
+    }
+
+    function renderScenarios() {
+      const container = document.getElementById('scenarioList');
+      container.innerHTML = '';
+      for (const s of scenarios) {
+        const el = document.createElement('div');
+        el.className = 'scenario-item' + (s.incidentId === selectedScenarioId ? ' active' : '');
+        el.innerHTML = `
+          <div class="scenario-head">
+            <span>${s.incidentId} · ${s.serviceName}</span>
+            <span class="badge ${s.severity === 'P1' ? 'risk' : 'warn'}">${s.severity}</span>
+          </div>
+          <div class="scenario-title">${escapeHtml(s.title)}</div>
+        `;
+        el.onclick = () => selectScenario(s.incidentId);
+        container.appendChild(el);
+      }
+    }
+
+    function selectScenario(id) {
+      selectedScenarioId = id;
+      const found = scenarios.find(s => s.incidentId === id);
+      if (found) document.getElementById('alertInput').value = found.alertMessage;
+      renderScenarios();
+    }
+
+    function renderTools() {
+      const q = (document.getElementById('toolSearch').value || '').trim().toLowerCase();
+      const container = document.getElementById('toolList');
+      container.innerHTML = '';
+      for (const t of allTools) {
+        if (q && !(t.name.toLowerCase().includes(q) || t.category.toLowerCase().includes(q)
+          || t.description.toLowerCase().includes(q) || t.riskLevel.toLowerCase().includes(q))) continue;
+        const badgeCls = t.riskLevel === 'HIGH_RISK_WRITE' ? 'risk' : (t.riskLevel === 'LOW_RISK_WRITE' ? 'warn' : 'ok');
+        const el = document.createElement('div');
+        el.className = 'tool-item' + (routedToolSet.has(t.name) ? ' routed' : '');
+        el.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span class="tool-name">${escapeHtml(t.name)}</span>
+            <span class="badge ${badgeCls}">${t.riskLevel}</span>
+          </div>
+          <div class="tool-desc">[${escapeHtml(t.category)}] ${escapeHtml(t.description)}</div>
+        `;
+        container.appendChild(el);
+      }
+    }
+
+    function showRagBanner(data) {
+      const banner = document.getElementById('ragBanner');
+      banner.style.display = 'block';
+      const names = (data.tools || (data.selectedTools || []).map(t => t.name));
+      routedToolSet = new Set(names);
+      renderTools();
+      banner.innerHTML = `<strong>Hybrid Tool RAG</strong>：<strong>${data.totalToolCount}</strong> → Top-<strong>${data.selectedToolCount}</strong> · Schema ≈ ${data.fullCatalogEstimatedTokens} → ${data.routedEstimatedTokens} Tokens · <strong>节省 ${data.tokenSavedPct}%</strong><br/>${names.map(n => `<code>${escapeHtml(n)}</code>`).join(' ')}`;
+    }
+
+    function appendEvent(evt) {
+      lastEventId = evt.eventId;
+      const timeline = document.getElementById('timeline');
+      const div = document.createElement('div');
+      div.className = `event ${evt.type}`;
+      let body = '';
+      if (evt.type === 'TOOL_ROUTED') {
+        showRagBanner(evt.payload);
+        body = `<pre>${escapeHtml(JSON.stringify({ totalToolCount: evt.payload.totalToolCount, selectedToolCount: evt.payload.selectedToolCount, tokenSavedPct: evt.payload.tokenSavedPct, tools: evt.payload.tools }, null, 2))}</pre>`;
+      } else if (evt.type === 'APPROVAL_REQUIRED') {
+        const p = evt.payload;
+        body = `
+          <div><strong>高危写操作已挂起（Checkpoint: <code>${escapeHtml(p.checkpointId)}</code>）</strong></div>
+          <div style="margin-top:4px;font-size:12px;color:var(--muted);">审批单：<code>${escapeHtml(p.approvalId)}</code> · 幂等键：<code>${escapeHtml(p.idempotencyKey)}</code></div>
+          <pre>${escapeHtml(JSON.stringify({ toolName: p.toolName, riskLevel: p.riskLevel, arguments: p.arguments, reason: p.reason }, null, 2))}</pre>
+          <div class="hitl-actions">
+            <button class="approve" data-apr="${escapeHtml(p.approvalId)}" data-ok="true">批准执行 ${escapeHtml(p.toolName)}</button>
+            <button class="reject" data-apr="${escapeHtml(p.approvalId)}" data-ok="false">拒绝变更</button>
+            <span class="badge warn" id="apr-status-${escapeHtml(p.approvalId)}">PENDING</span>
+          </div>
+        `;
+      } else if (evt.type === 'FINAL_ANSWER') {
+        body = `<pre>${escapeHtml(evt.payload.report || '')}</pre>`;
+      } else if (evt.type === 'THOUGHT') {
+        body = `<div>${escapeHtml(evt.payload.thought || '')}</div>`;
+      } else {
+        body = `<pre>${escapeHtml(JSON.stringify(evt.payload, null, 2))}</pre>`;
+      }
+
+      div.innerHTML = `<div class="event-meta"><strong>#${evt.sequence} ${evt.type} · ${evt.node}</strong><span>${new Date(evt.timestamp).toLocaleTimeString()}</span></div>${body}`;
+      timeline.appendChild(div);
+      div.querySelectorAll('button[data-apr]').forEach(btn => {
+        btn.onclick = () => submitDecision(btn.dataset.apr, btn.dataset.ok === 'true', div);
+      });
+      timeline.scrollTop = timeline.scrollHeight;
+      if (evt.payload && evt.payload.totalTokens != null) {
+        document.getElementById('runStats').textContent =
+          `Run: ${evt.runId} · Step: ${evt.payload.stepCount ?? evt.payload.step ?? '-'} · Tokens: ${evt.payload.totalTokens}`;
+      }
+    }
+
+    async function submitDecision(approvalId, approved, cardEl) {
+      cardEl.querySelectorAll('button[data-apr]').forEach(b => b.disabled = true);
+      const statusBadge = document.getElementById(`apr-status-${approvalId}`);
+      const resp = await fetch(`/api/approvals/${approvalId}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approved, reviewer: 'oncall-demo-user', comment: approved ? '批准执行' : '拒绝自动变更' })
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (statusBadge) { statusBadge.textContent = data.status; statusBadge.className = `badge ${approved ? 'ok' : 'risk'}`; }
+      } else {
+        const err = await resp.json();
+        alert(`审批提交失败 (${resp.status}): ${err.error || '未知错误'}`);
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    document.getElementById('toolSearch').oninput = renderTools;
+    document.getElementById('refreshRunsBtn').onclick = loadRecentRuns;
+
+    document.getElementById('routeBtn').onclick = async () => {
+      const q = document.getElementById('alertInput').value.trim();
+      if (!q) return;
+      const result = await fetch(`/api/tools/route?query=${encodeURIComponent(q)}&topK=8`).then(r => r.json());
+      showRagBanner(result);
+    };
+
+    document.getElementById('replayBtn').onclick = async () => {
+      if (!currentRunId || !lastEventId) return;
+      const missed = await fetch(`/api/runs/${currentRunId}/events`, {
+        headers: { 'Last-Event-ID': lastEventId }
+      }).then(r => r.json());
+      const div = document.createElement('div');
+      div.className = 'event';
+      div.innerHTML = `<div class="event-meta"><strong>REPLAY CHECK · Last-Event-ID=${escapeHtml(lastEventId)}</strong></div><div>断线重连校验完成，增量补发事件数：<strong>${missed.length}</strong></div>`;
+      document.getElementById('timeline').appendChild(div);
+      missed.forEach(appendEvent);
+    };
+
+    document.getElementById('startBtn').onclick = async () => {
+      const btn = document.getElementById('startBtn');
+      const timeline = document.getElementById('timeline');
+      if (activeSource) { activeSource.close(); activeSource = null; }
+      btn.disabled = true;
+      timeline.innerHTML = '';
+      lastEventId = null;
+
+      const resp = await fetch('/api/runs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ incidentId: selectedScenarioId, alertMessage: document.getElementById('alertInput').value })
+      }).then(r => r.json());
+
+      currentRunId = resp.runId;
+      document.getElementById('replayBtn').disabled = false;
+      document.getElementById('runStats').textContent = `Run: ${resp.runId} · 启动中...`;
+      const source = new EventSource(`/api/runs/${resp.runId}/stream`);
+      activeSource = source;
+
+      const eventTypes = [
+        'RUN_STARTED', 'NODE_ENTERED', 'THOUGHT', 'TOOL_ROUTED',
+        'TOOL_CALLED', 'TOOL_RESULT', 'APPROVAL_REQUIRED', 'APPROVAL_RESOLVED',
+        'TOKEN_DELTA', 'FINAL_ANSWER', 'RUN_COMPLETED', 'ERROR'
+      ];
+      for (const t of eventTypes) {
+        source.addEventListener(t, (e) => {
+          appendEvent(JSON.parse(e.data));
+          if (t === 'APPROVAL_REQUIRED' || t === 'RUN_COMPLETED' || t === 'ERROR') {
+            refreshCheckpoints(currentRunId);
+            loadRecentRuns();
+          }
+          if (t === 'RUN_COMPLETED' || t === 'ERROR') {
+            source.close(); activeSource = null; btn.disabled = false;
+          }
+        });
+      }
+      source.onerror = () => { btn.disabled = false; };
+    };
+
+    init();
+  </script>
+</body>
+</html>

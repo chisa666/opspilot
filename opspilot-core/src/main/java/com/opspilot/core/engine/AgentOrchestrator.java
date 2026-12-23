@@ -1,0 +1,512 @@
+package com.opspilot.core.engine;
+
+import com.opspilot.common.model.AgentEventType;
+import com.opspilot.common.model.ApprovalRequest;
+import com.opspilot.common.model.CheckpointRecord;
+import com.opspilot.common.model.GraphState;
+import com.opspilot.common.model.IncidentScenario;
+import com.opspilot.common.model.RunStatus;
+import com.opspilot.common.model.RunSummary;
+import com.opspilot.common.model.ToolDescriptor;
+import com.opspilot.common.model.ToolExecutionResult;
+import com.opspilot.common.model.ToolRiskLevel;
+import com.opspilot.core.guardrail.AgentGuardrailProperties;
+import com.opspilot.core.guardrail.ApprovalDecisionRequest;
+import com.opspilot.core.guardrail.ApprovalService;
+import com.opspilot.core.guardrail.IdempotencyAndLockService;
+import com.opspilot.core.guardrail.ToolArgumentValidator;
+import com.opspilot.core.llm.LlmClient;
+import com.opspilot.core.llm.LlmResponse;
+import com.opspilot.core.persistence.RunStateRepository;
+import com.opspilot.core.routing.HybridToolRouter;
+import com.opspilot.core.routing.ToolRouteResult;
+import com.opspilot.core.stream.SseEventHub;
+import com.opspilot.mcp.scenario.SimulatedIncidentStore;
+import com.opspilot.mcp.tool.OpsTool;
+import com.opspilot.mcp.tool.OpsToolRegistry;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Durable Agent orchestration loop running on JDK 21 Virtual Threads.
+ * Integrates Hybrid Tool RAG routing, PostgreSQL/H2 checkpoints, HITL pause/resume,
+ * crash/restart DB rehydration, Redis distributed lock + idempotency, LLM retries,
+ * loop detection, consecutive failure circuit breaker, and Token budget limits.
+ */
+@Service
+public class AgentOrchestrator {
+
+    private static final Logger log = LoggerFactory.getLogger(AgentOrchestrator.class);
+    private static final int DEFAULT_TOP_K_TOOLS = 8;
+    private static final Duration WRITE_LOCK_TTL = Duration.ofSeconds(30);
+    private static final Duration IDEMPOTENCY_TTL = Duration.ofHours(24);
+
+    private final LlmClient llmClient;
+    private final OpsToolRegistry toolRegistry;
+    private final SimulatedIncidentStore incidentStore;
+    private final HybridToolRouter toolRouter;
+    private final ToolArgumentValidator argumentValidator;
+    private final IdempotencyAndLockService lockService;
+    private final ApprovalService approvalService;
+    private final RunStateRepository runStateRepository;
+    private final AgentGuardrailProperties guardrailProperties;
+    private final SseEventHub eventHub;
+    private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    private final Map<String, GraphState> runs = new ConcurrentHashMap<>();
+    private final Map<String, List<ToolDescriptor>> runRoutedTools = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> runSeenCalls = new ConcurrentHashMap<>();
+
+    public AgentOrchestrator(
+            LlmClient llmClient,
+            OpsToolRegistry toolRegistry,
+            SimulatedIncidentStore incidentStore,
+            HybridToolRouter toolRouter,
+            ToolArgumentValidator argumentValidator,
+            IdempotencyAndLockService lockService,
+            ApprovalService approvalService,
+            RunStateRepository runStateRepository,
+            AgentGuardrailProperties guardrailProperties,
+            SseEventHub eventHub
+    ) {
+        this.llmClient = llmClient;
+        this.toolRegistry = toolRegistry;
+        this.incidentStore = incidentStore;
+        this.toolRouter = toolRouter;
+        this.argumentValidator = argumentValidator;
+        this.lockService = lockService;
+        this.approvalService = approvalService;
+        this.runStateRepository = runStateRepository;
+        this.guardrailProperties = guardrailProperties;
+        this.eventHub = eventHub;
+    }
+
+    public GraphState startRun(String incidentId, String customAlertMessage) {
+        String runId = "run-" + UUID.randomUUID().toString().substring(0, 8);
+        Optional<IncidentScenario> scenarioOpt = incidentStore.findById(incidentId);
+
+        String serviceName = scenarioOpt.map(IncidentScenario::serviceName).orElse(null);
+        String alertMessage = (customAlertMessage != null && !customAlertMessage.isBlank())
+                ? customAlertMessage
+                : scenarioOpt.map(IncidentScenario::alertMessage).orElse("收到未指定详情的微服务异常告警");
+
+        GraphState state = new GraphState(runId, incidentId, serviceName, alertMessage);
+        state.addMessage("user", alertMessage);
+        runs.put(runId, state);
+        runSeenCalls.put(runId, ConcurrentHashMap.newKeySet());
+        runStateRepository.upsertRun(state);
+
+        virtualExecutor.submit(() -> executeInitial(state));
+        return state;
+    }
+
+    private void executeInitial(GraphState state) {
+        String runId = state.getRunId();
+        try {
+            state.setStatus(RunStatus.RUNNING);
+            approvalService.saveCheckpoint(state, "init");
+
+            eventHub.publish(runId, AgentEventType.RUN_STARTED, "init", Map.of(
+                    "incidentId", state.getIncidentId() == null ? "" : state.getIncidentId(),
+                    "serviceName", state.getServiceName() == null ? "" : state.getServiceName(),
+                    "alertMessage", state.getAlertMessage(),
+                    "llmMode", llmClient.mode(),
+                    "lockBackend", lockService.backendMode(),
+                    "persistenceBackend", runStateRepository.backendMode(),
+                    "streamBackend", eventHub.backendMode(),
+                    "virtualThread", Thread.currentThread().isVirtual()
+            ));
+
+            ToolRouteResult routeResult = toolRouter.route(state.getAlertMessage(), DEFAULT_TOP_K_TOOLS);
+            runRoutedTools.put(runId, routeResult.selectedTools());
+            state.setSelectedTools(routeResult.selectedTools().stream().map(ToolDescriptor::name).toList());
+
+            Map<String, Object> routingMetrics = new LinkedHashMap<>();
+            routingMetrics.put("totalToolCount", routeResult.totalToolCount());
+            routingMetrics.put("selectedToolCount", routeResult.selectedToolCount());
+            routingMetrics.put("fullCatalogEstimatedTokens", routeResult.fullCatalogEstimatedTokens());
+            routingMetrics.put("routedEstimatedTokens", routeResult.routedEstimatedTokens());
+            routingMetrics.put("tokenSavedPct", routeResult.tokenSavedPct());
+            state.setRoutingMetrics(routingMetrics);
+            approvalService.saveCheckpoint(state, "tool_router");
+
+            Map<String, Object> routedPayload = new LinkedHashMap<>(routingMetrics);
+            routedPayload.put("tools", state.getSelectedTools());
+            routedPayload.put("rankings", routeResult.rankings());
+            eventHub.publish(runId, AgentEventType.TOOL_ROUTED, "tool_router", routedPayload);
+
+            continueLoop(state);
+        } catch (Exception ex) {
+            failRun(state, ex);
+        }
+    }
+
+    /**
+     * Atomically resolves a pending HITL approval using DB CAS and resumes the run on a Virtual Thread.
+     * Supports full crash/restart recovery by rehydrating GraphState from the latest DB checkpoint on cache miss.
+     */
+    public ApprovalRequest resolveApproval(String approvalId, ApprovalDecisionRequest decision) {
+        String reviewer = (decision.reviewer() == null || decision.reviewer().isBlank())
+                ? "oncall-engineer" : decision.reviewer();
+        String comment = decision.comment() == null ? "" : decision.comment();
+
+        ApprovalRequest updated = approvalService.decide(approvalId, decision.approved(), reviewer, comment);
+        GraphState state = rehydrateRunState(updated.runId())
+                .orElseThrow(() -> new IllegalStateException("Run state not found for approval: " + approvalId));
+
+        state.addApprovalHistory(updated);
+        eventHub.publish(updated.runId(), AgentEventType.APPROVAL_RESOLVED, "hitl_gate", Map.of(
+                "approvalId", updated.approvalId(),
+                "toolName", updated.toolName(),
+                "status", updated.status(),
+                "reviewer", reviewer,
+                "comment", comment,
+                "idempotencyKey", updated.idempotencyKey()
+        ));
+
+        virtualExecutor.submit(() -> resumeAfterApproval(state, updated, decision.approved(), reviewer, comment));
+        return updated;
+    }
+
+    /**
+     * Resumes an interrupted run from its latest persisted DB checkpoint.
+     */
+    public GraphState resumeFromCheckpoint(String runId) {
+        GraphState state = rehydrateRunState(runId)
+                .orElseThrow(() -> new java.util.NoSuchElementException("Run not found: " + runId));
+        if (state.getStatus() == RunStatus.COMPLETED || state.getStatus() == RunStatus.CANCELLED) {
+            return state;
+        }
+        if (state.getStatus() == RunStatus.WAITING_APPROVAL) {
+            return state;
+        }
+        state.setStatus(RunStatus.RUNNING);
+        runStateRepository.upsertRun(state);
+        virtualExecutor.submit(() -> {
+            try {
+                continueLoop(state);
+            } catch (Exception ex) {
+                failRun(state, ex);
+            }
+        });
+        return state;
+    }
+
+    private void resumeAfterApproval(
+            GraphState state,
+            ApprovalRequest approval,
+            boolean approved,
+            String reviewer,
+            String comment
+    ) {
+        String runId = state.getRunId();
+        try {
+            state.setPendingApproval(null);
+            state.setStatus(RunStatus.RUNNING);
+            String callId = "call-hitl-" + state.getStepCount();
+
+            ToolExecutionResult result;
+            if (!approved) {
+                String msg = "人工审批拒绝（" + reviewer + "）" + (comment.isBlank() ? "" : ": " + comment);
+                result = ToolExecutionResult.fail(callId, approval.toolName(), msg, 0);
+            } else {
+                result = executeProtectedWrite(callId, approval);
+            }
+
+            state.addObservation(result);
+            approvalService.saveCheckpoint(state, "tool_executor:" + approval.toolName());
+            eventHub.publish(runId, AgentEventType.TOOL_RESULT, "tool_executor", Map.of(
+                    "callId", result.callId(),
+                    "toolName", result.toolName(),
+                    "success", result.success(),
+                    "summary", result.summary(),
+                    "latencyMs", result.latencyMs(),
+                    "data", result.data(),
+                    "idempotencyKey", approval.idempotencyKey(),
+                    "lockBackend", lockService.backendMode()
+            ));
+
+            continueLoop(state);
+        } catch (Exception ex) {
+            failRun(state, ex);
+        }
+    }
+
+    private ToolExecutionResult executeProtectedWrite(String callId, ApprovalRequest approval) {
+        Optional<ToolExecutionResult> cached = lockService.getCachedIdempotentResult(approval.idempotencyKey());
+        if (cached.isPresent()) {
+            log.info("Idempotency cache hit for key={}", approval.idempotencyKey());
+            return cached.get();
+        }
+
+        String lockKey = approval.idempotencyKey();
+        String ownerToken = UUID.randomUUID().toString();
+        boolean acquired = lockService.tryAcquireLock(lockKey, ownerToken, WRITE_LOCK_TTL);
+        if (!acquired) {
+            return ToolExecutionResult.fail(callId, approval.toolName(),
+                    "并发写操作被分布式锁拦截（请勿重复提交）：" + lockKey, 0);
+        }
+
+        try {
+            Optional<ToolExecutionResult> doubleChecked = lockService.getCachedIdempotentResult(approval.idempotencyKey());
+            if (doubleChecked.isPresent()) {
+                return doubleChecked.get();
+            }
+
+            OpsTool tool = toolRegistry.findByName(approval.toolName())
+                    .orElseThrow(() -> new IllegalStateException("未知工具：" + approval.toolName()));
+            ToolExecutionResult result = tool.execute(callId, approval.arguments());
+            lockService.storeIdempotentResult(approval.idempotencyKey(), result, IDEMPOTENCY_TTL);
+            return result;
+        } finally {
+            lockService.releaseLock(lockKey, ownerToken);
+        }
+    }
+
+    private void continueLoop(GraphState state) {
+        String runId = state.getRunId();
+        List<ToolDescriptor> routedTools = runRoutedTools.computeIfAbsent(runId, k -> rebuildRoutedTools(state));
+        Set<String> seenCalls = runSeenCalls.computeIfAbsent(runId, k -> ConcurrentHashMap.newKeySet());
+        int consecutiveFailures = 0;
+
+        while (state.getStepCount() < guardrailProperties.getMaxSteps()) {
+            int step = state.incrementStep();
+            eventHub.publish(runId, AgentEventType.NODE_ENTERED, "planner", Map.of("step", step));
+
+            LlmResponse response = callLlmWithRetry(state, routedTools);
+            state.addTokens(response.promptTokens(), response.completionTokens());
+            eventHub.publish(runId, AgentEventType.THOUGHT, "planner", Map.of(
+                    "step", step,
+                    "thought", response.thought(),
+                    "totalTokens", state.getTotalTokens()
+            ));
+
+            if (state.getTotalTokens() > guardrailProperties.getMaxTotalTokens()) {
+                throw new IllegalStateException("超出单次任务 Token 预算上限 ("
+                        + guardrailProperties.getMaxTotalTokens() + ")，已触发成本熔断（当前: "
+                        + state.getTotalTokens() + "）");
+            }
+
+            if (response.finalAnswer()) {
+                state.setFinalReport(response.content());
+                state.setStatus(RunStatus.COMPLETED);
+                approvalService.saveCheckpoint(state, "end");
+                eventHub.publish(runId, AgentEventType.FINAL_ANSWER, "synthesizer", Map.of(
+                        "report", response.content(),
+                        "stepCount", state.getStepCount(),
+                        "totalTokens", state.getTotalTokens()
+                ));
+                eventHub.publish(runId, AgentEventType.RUN_COMPLETED, "end", Map.of(
+                        "status", RunStatus.COMPLETED.name(),
+                        "stepCount", state.getStepCount(),
+                        "totalTokens", state.getTotalTokens()
+                ));
+                return;
+            }
+
+            String callSignature = response.toolName() + ":" + response.toolArgs();
+            if (!seenCalls.add(callSignature)) {
+                throw new IllegalStateException("检测到重复工具调用死循环，已触发熔断：" + response.toolName());
+            }
+
+            Optional<OpsTool> toolOpt = toolRegistry.findByName(response.toolName());
+            if (toolOpt.isEmpty()) {
+                consecutiveFailures++;
+                String callId = "call-" + step;
+                ToolExecutionResult missing = ToolExecutionResult.fail(callId, response.toolName(),
+                        "未知工具：" + response.toolName(), 0);
+                state.addObservation(missing);
+                approvalService.saveCheckpoint(state, "tool_executor:" + response.toolName());
+                eventHub.publish(runId, AgentEventType.TOOL_RESULT, "tool_executor", Map.of(
+                        "callId", missing.callId(), "toolName", missing.toolName(),
+                        "success", false, "summary", missing.summary(), "latencyMs", 0, "data", Map.of()
+                ));
+                checkFailureBreaker(consecutiveFailures);
+                continue;
+            }
+
+            OpsTool tool = toolOpt.get();
+            ToolArgumentValidator.ValidationResult validation =
+                    argumentValidator.validate(tool.descriptor(), response.toolArgs());
+            if (!validation.ok()) {
+                consecutiveFailures++;
+                String callId = "call-" + step;
+                ToolExecutionResult invalid = ToolExecutionResult.fail(callId, response.toolName(),
+                        validation.errorMessage(), 0);
+                state.addObservation(invalid);
+                approvalService.saveCheckpoint(state, "guardrail:" + response.toolName());
+                eventHub.publish(runId, AgentEventType.TOOL_RESULT, "guardrail", Map.of(
+                        "callId", invalid.callId(), "toolName", invalid.toolName(),
+                        "success", false, "summary", invalid.summary(), "latencyMs", 0, "data", Map.of()
+                ));
+                checkFailureBreaker(consecutiveFailures);
+                continue;
+            }
+
+            String callId = "call-" + step;
+            eventHub.publish(runId, AgentEventType.TOOL_CALLED, "tool_executor", Map.of(
+                    "callId", callId,
+                    "toolName", response.toolName(),
+                    "riskLevel", tool.descriptor().riskLevel().name(),
+                    "arguments", response.toolArgs()
+            ));
+
+            if (tool.descriptor().riskLevel() == ToolRiskLevel.HIGH_RISK_WRITE) {
+                state.setStatus(RunStatus.WAITING_APPROVAL);
+                CheckpointRecord checkpoint = approvalService.saveCheckpoint(state, "hitl_gate:" + tool.descriptor().name());
+                ApprovalRequest approval = approvalService.createApproval(
+                        state,
+                        checkpoint,
+                        tool.descriptor().name(),
+                        response.toolArgs(),
+                        tool.descriptor().riskLevel(),
+                        response.thought()
+                );
+                state.setPendingApproval(approval);
+                // Re-save checkpoint containing pendingApproval so restart recovery sees it immediately
+                approvalService.saveCheckpoint(state, "hitl_gate:" + tool.descriptor().name());
+
+                eventHub.publish(runId, AgentEventType.APPROVAL_REQUIRED, "hitl_gate", Map.of(
+                        "approvalId", approval.approvalId(),
+                        "checkpointId", checkpoint.checkpointId(),
+                        "toolName", approval.toolName(),
+                        "riskLevel", approval.riskLevel().name(),
+                        "arguments", approval.arguments(),
+                        "reason", approval.reason(),
+                        "idempotencyKey", approval.idempotencyKey()
+                ));
+                return;
+            }
+
+            ToolExecutionResult result = tool.execute(callId, response.toolArgs());
+            consecutiveFailures = result.success() ? 0 : consecutiveFailures + 1;
+            state.addObservation(result);
+            approvalService.saveCheckpoint(state, "tool_executor:" + tool.descriptor().name());
+            eventHub.publish(runId, AgentEventType.TOOL_RESULT, "tool_executor", Map.of(
+                    "callId", result.callId(),
+                    "toolName", result.toolName(),
+                    "success", result.success(),
+                    "summary", result.summary(),
+                    "latencyMs", result.latencyMs(),
+                    "data", result.data()
+            ));
+            checkFailureBreaker(consecutiveFailures);
+        }
+
+        throw new IllegalStateException("超出最大推理步数限制 (" + guardrailProperties.getMaxSteps() + ")，已触发预算熔断");
+    }
+
+    private LlmResponse callLlmWithRetry(GraphState state, List<ToolDescriptor> routedTools) {
+        int maxRetries = Math.max(0, guardrailProperties.getMaxLlmRetries());
+        RuntimeException last = null;
+        for (int attempt = 0; attempt <= maxRetries; attempt++) {
+            try {
+                return llmClient.planNext(state, routedTools);
+            } catch (RuntimeException ex) {
+                last = ex;
+                log.warn("LLM call attempt {}/{} failed for runId={}: {}",
+                        attempt + 1, maxRetries + 1, state.getRunId(), ex.getMessage());
+                if (attempt < maxRetries) {
+                    try {
+                        Thread.sleep(150L * (attempt + 1));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw ex;
+                    }
+                }
+            }
+        }
+        throw last;
+    }
+
+    private void checkFailureBreaker(int consecutiveFailures) {
+        if (consecutiveFailures >= guardrailProperties.getMaxConsecutiveToolFailures()) {
+            throw new IllegalStateException("工具连续失败达到上限 ("
+                    + guardrailProperties.getMaxConsecutiveToolFailures() + ")，已触发熔断");
+        }
+    }
+
+    private Optional<GraphState> rehydrateRunState(String runId) {
+        GraphState cached = runs.get(runId);
+        if (cached != null) {
+            return Optional.of(cached);
+        }
+        Optional<GraphState> fromDb = runStateRepository.findRunById(runId);
+        fromDb.ifPresent(state -> {
+            runs.put(runId, state);
+            runRoutedTools.put(runId, rebuildRoutedTools(state));
+            Set<String> seen = ConcurrentHashMap.newKeySet();
+            for (ToolExecutionResult obs : state.getToolObservations()) {
+                seen.add(obs.toolName() + ":rehydrated-" + obs.callId());
+            }
+            runSeenCalls.put(runId, seen);
+            log.info("Rehydrated GraphState from DB checkpoint for runId={}, status={}, step={}",
+                    runId, state.getStatus(), state.getStepCount());
+        });
+        return fromDb;
+    }
+
+    private List<ToolDescriptor> rebuildRoutedTools(GraphState state) {
+        if (state.getSelectedTools() == null || state.getSelectedTools().isEmpty()) {
+            return List.copyOf(toolRegistry.listDescriptors());
+        }
+        List<ToolDescriptor> restored = new ArrayList<>();
+        for (String name : state.getSelectedTools()) {
+            toolRegistry.findByName(name).ifPresent(t -> restored.add(t.descriptor()));
+        }
+        return restored.isEmpty() ? List.copyOf(toolRegistry.listDescriptors()) : restored;
+    }
+
+    private void failRun(GraphState state, Exception ex) {
+        log.error("Agent run failed: runId={}", state.getRunId(), ex);
+        state.setStatus(RunStatus.FAILED);
+        state.setErrorMessage(ex.getMessage());
+        try {
+            approvalService.saveCheckpoint(state, "error");
+        } catch (Exception persistEx) {
+            log.warn("Failed to persist error checkpoint for runId={}", state.getRunId(), persistEx);
+        }
+        eventHub.publish(state.getRunId(), AgentEventType.ERROR, "error", Map.of(
+                "message", ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage()
+        ));
+    }
+
+    public Optional<GraphState> getRun(String runId) {
+        return rehydrateRunState(runId);
+    }
+
+    public List<RunSummary> listRecentRuns(int limit) {
+        return runStateRepository.listRecentRuns(limit);
+    }
+
+    public List<CheckpointRecord> getCheckpoints(String runId) {
+        return runStateRepository.findCheckpointsByRunId(runId);
+    }
+
+    /**
+     * Evicts in-memory state for a run to simulate a JVM crash/restart during testing.
+     */
+    public void evictInMemoryCache(String runId) {
+        runs.remove(runId);
+        runRoutedTools.remove(runId);
+        runSeenCalls.remove(runId);
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        virtualExecutor.close();
+    }
+}

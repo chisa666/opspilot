@@ -1,0 +1,203 @@
+package com.opspilot.app.controller;
+
+import com.opspilot.common.model.AgentEvent;
+import com.opspilot.common.model.ApprovalRequest;
+import com.opspilot.common.model.CheckpointRecord;
+import com.opspilot.common.model.GraphState;
+import com.opspilot.common.model.IncidentScenario;
+import com.opspilot.common.model.RunSummary;
+import com.opspilot.common.model.ToolDescriptor;
+import com.opspilot.core.engine.AgentOrchestrator;
+import com.opspilot.core.guardrail.ApprovalDecisionRequest;
+import com.opspilot.core.guardrail.ApprovalService;
+import com.opspilot.core.guardrail.IdempotencyAndLockService;
+import com.opspilot.core.llm.LlmClient;
+import com.opspilot.core.persistence.RunStateRepository;
+import com.opspilot.core.routing.HybridToolRouter;
+import com.opspilot.core.routing.ToolRouteResult;
+import com.opspilot.core.stream.SseEventHub;
+import com.opspilot.mcp.scenario.SimulatedIncidentStore;
+import com.opspilot.mcp.tool.OpsToolRegistry;
+import com.opspilot.sandbox.SandboxExecutor;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+
+@RestController
+@RequestMapping("/api")
+public class OpsPilotController {
+
+    private final AgentOrchestrator orchestrator;
+    private final SimulatedIncidentStore incidentStore;
+    private final OpsToolRegistry toolRegistry;
+    private final HybridToolRouter toolRouter;
+    private final ApprovalService approvalService;
+    private final IdempotencyAndLockService lockService;
+    private final RunStateRepository runStateRepository;
+    private final SseEventHub eventHub;
+    private final LlmClient llmClient;
+    private final SandboxExecutor sandboxExecutor;
+
+    public OpsPilotController(
+            AgentOrchestrator orchestrator,
+            SimulatedIncidentStore incidentStore,
+            OpsToolRegistry toolRegistry,
+            HybridToolRouter toolRouter,
+            ApprovalService approvalService,
+            IdempotencyAndLockService lockService,
+            RunStateRepository runStateRepository,
+            SseEventHub eventHub,
+            LlmClient llmClient,
+            SandboxExecutor sandboxExecutor
+    ) {
+        this.orchestrator = orchestrator;
+        this.incidentStore = incidentStore;
+        this.toolRegistry = toolRegistry;
+        this.toolRouter = toolRouter;
+        this.approvalService = approvalService;
+        this.lockService = lockService;
+        this.runStateRepository = runStateRepository;
+        this.eventHub = eventHub;
+        this.llmClient = llmClient;
+        this.sandboxExecutor = sandboxExecutor;
+    }
+
+    @GetMapping("/health")
+    public Map<String, Object> health() {
+        return Map.ofEntries(
+                Map.entry("status", "UP"),
+                Map.entry("app", "OpsPilot"),
+                Map.entry("llmMode", llmClient.mode()),
+                Map.entry("sandboxMode", sandboxExecutor.mode()),
+                Map.entry("lockBackend", lockService.backendMode()),
+                Map.entry("persistenceBackend", runStateRepository.backendMode()),
+                Map.entry("streamBackend", eventHub.backendMode()),
+                Map.entry("toolCount", toolRegistry.size()),
+                Map.entry("scenarioCount", incidentStore.findAll().size()),
+                Map.entry("javaVersion", System.getProperty("java.version")),
+                Map.entry("virtualThreadsEnabled", true)
+        );
+    }
+
+    @GetMapping("/scenarios")
+    public Collection<IncidentScenario> listScenarios() {
+        return incidentStore.findAll();
+    }
+
+    @GetMapping("/tools")
+    public Collection<ToolDescriptor> listTools() {
+        return toolRegistry.listDescriptors();
+    }
+
+    @GetMapping("/tools/route")
+    public ToolRouteResult routeTools(
+            @RequestParam("query") String query,
+            @RequestParam(value = "topK", defaultValue = "8") int topK
+    ) {
+        return toolRouter.route(query, topK);
+    }
+
+    @GetMapping("/runs")
+    public List<RunSummary> listRecentRuns(@RequestParam(value = "limit", defaultValue = "20") int limit) {
+        return orchestrator.listRecentRuns(limit);
+    }
+
+    @PostMapping("/runs")
+    public ResponseEntity<Map<String, Object>> startRun(@RequestBody(required = false) StartRunRequest request) {
+        String incidentId = request == null ? "INC-001" : request.incidentId();
+        String alertMessage = request == null ? null : request.alertMessage();
+        GraphState state = orchestrator.startRun(incidentId, alertMessage);
+        return ResponseEntity.accepted().body(Map.of(
+                "runId", state.getRunId(),
+                "incidentId", state.getIncidentId() == null ? "" : state.getIncidentId(),
+                "status", state.getStatus().name()
+        ));
+    }
+
+    @GetMapping("/runs/{runId}")
+    public ResponseEntity<GraphState> getRun(@PathVariable String runId) {
+        return orchestrator.getRun(runId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    @GetMapping("/runs/{runId}/checkpoints")
+    public List<CheckpointRecord> getRunCheckpoints(@PathVariable String runId) {
+        return orchestrator.getCheckpoints(runId);
+    }
+
+    @PostMapping("/runs/{runId}/resume")
+    public ResponseEntity<?> resumeRun(@PathVariable String runId) {
+        try {
+            GraphState state = orchestrator.resumeFromCheckpoint(runId);
+            return ResponseEntity.ok(Map.of(
+                    "runId", state.getRunId(),
+                    "status", state.getStatus().name(),
+                    "stepCount", state.getStepCount()
+            ));
+        } catch (NoSuchElementException ex) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", ex.getMessage()));
+        }
+    }
+
+    @GetMapping("/runs/{runId}/events")
+    public List<AgentEvent> getRunEvents(
+            @PathVariable String runId,
+            @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId
+    ) {
+        if (lastEventId != null && !lastEventId.isBlank()) {
+            return eventHub.readAfter(runId, lastEventId);
+        }
+        return eventHub.getHistory(runId);
+    }
+
+    @GetMapping(value = "/runs/{runId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter streamRun(
+            @PathVariable String runId,
+            @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId
+    ) {
+        return eventHub.subscribe(runId, lastEventId);
+    }
+
+    @GetMapping("/approvals")
+    public List<ApprovalRequest> listApprovals() {
+        return approvalService.listAll();
+    }
+
+    @GetMapping("/runs/{runId}/approvals")
+    public List<ApprovalRequest> listRunApprovals(@PathVariable String runId) {
+        return approvalService.listByRun(runId);
+    }
+
+    @PostMapping("/approvals/{approvalId}/decision")
+    public ResponseEntity<?> decideApproval(
+            @PathVariable String approvalId,
+            @RequestBody ApprovalDecisionRequest decision
+    ) {
+        try {
+            ApprovalRequest updated = orchestrator.resolveApproval(approvalId, decision);
+            return ResponseEntity.ok(updated);
+        } catch (NoSuchElementException ex) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", ex.getMessage()));
+        } catch (IllegalStateException ex) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", ex.getMessage()));
+        }
+    }
+
+    public record StartRunRequest(String incidentId, String alertMessage) {
+    }
+}
