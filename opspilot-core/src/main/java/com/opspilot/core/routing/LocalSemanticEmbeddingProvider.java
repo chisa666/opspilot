@@ -9,12 +9,13 @@ import java.util.Map;
 
 /**
  * Zero-API deterministic semantic embedding provider using feature-hashing over
- * English word tokens, CJK bigrams, and ops domain synonym expansion (256-dim L2-normalized vector).
+ * English word tokens, CJK bigrams, and ops domain synonym expansion (1536-dim L2-normalized vector,
+ * matching PostgreSQL pgvector HNSW column dimension directly).
  */
 @Component
 public class LocalSemanticEmbeddingProvider implements TextEmbeddingProvider {
 
-    private static final int DIMENSIONS = 256;
+    public static final int DIMENSIONS = 1536;
 
     private static final Map<String, List<String>> DOMAIN_SYNONYMS = Map.ofEntries(
             Map.entry("延迟", List.of("latency", "p99", "slow", "metrics")),
@@ -154,6 +155,6 @@ public class LocalSemanticEmbeddingProvider implements TextEmbeddingProvider {
 
     @Override
     public String providerName() {
-        return "local-hash-semantic-256d";
+        return "local-hash-semantic-1536d";
     }
 }

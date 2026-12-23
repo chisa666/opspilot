@@ -4,12 +4,14 @@ import com.opspilot.common.model.AgentEventType;
 import com.opspilot.common.model.ApprovalRequest;
 import com.opspilot.common.model.CheckpointRecord;
 import com.opspilot.common.model.GraphState;
+import com.opspilot.common.model.IncidentMemory;
 import com.opspilot.common.model.IncidentScenario;
 import com.opspilot.common.model.RunStatus;
 import com.opspilot.common.model.RunSummary;
 import com.opspilot.common.model.ToolDescriptor;
 import com.opspilot.common.model.ToolExecutionResult;
 import com.opspilot.common.model.ToolRiskLevel;
+import com.opspilot.core.context.ContextCompressor;
 import com.opspilot.core.guardrail.AgentGuardrailProperties;
 import com.opspilot.core.guardrail.ApprovalDecisionRequest;
 import com.opspilot.core.guardrail.ApprovalService;
@@ -17,6 +19,7 @@ import com.opspilot.core.guardrail.IdempotencyAndLockService;
 import com.opspilot.core.guardrail.ToolArgumentValidator;
 import com.opspilot.core.llm.LlmClient;
 import com.opspilot.core.llm.LlmResponse;
+import com.opspilot.core.memory.LayeredMemoryService;
 import com.opspilot.core.persistence.RunStateRepository;
 import com.opspilot.core.routing.HybridToolRouter;
 import com.opspilot.core.routing.ToolRouteResult;
@@ -64,6 +67,8 @@ public class AgentOrchestrator {
     private final ApprovalService approvalService;
     private final RunStateRepository runStateRepository;
     private final AgentGuardrailProperties guardrailProperties;
+    private final LayeredMemoryService memoryService;
+    private final ContextCompressor contextCompressor;
     private final SseEventHub eventHub;
     private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, GraphState> runs = new ConcurrentHashMap<>();
@@ -80,6 +85,8 @@ public class AgentOrchestrator {
             ApprovalService approvalService,
             RunStateRepository runStateRepository,
             AgentGuardrailProperties guardrailProperties,
+            LayeredMemoryService memoryService,
+            ContextCompressor contextCompressor,
             SseEventHub eventHub
     ) {
         this.llmClient = llmClient;
@@ -91,6 +98,8 @@ public class AgentOrchestrator {
         this.approvalService = approvalService;
         this.runStateRepository = runStateRepository;
         this.guardrailProperties = guardrailProperties;
+        this.memoryService = memoryService;
+        this.contextCompressor = contextCompressor;
         this.eventHub = eventHub;
     }
 
@@ -147,6 +156,26 @@ public class AgentOrchestrator {
             routedPayload.put("tools", state.getSelectedTools());
             routedPayload.put("rankings", routeResult.rankings());
             eventHub.publish(runId, AgentEventType.TOOL_ROUTED, "tool_router", routedPayload);
+
+            // Layered long-term memory recall (pgvector HNSW / H2 cosine)
+            eventHub.publish(runId, AgentEventType.NODE_ENTERED, "memory_recall", Map.of(
+                    "backend", memoryService.backendMode(),
+                    "service", state.getServiceName() == null ? "" : state.getServiceName()
+            ));
+            List<IncidentMemory> memories = memoryService.recall(state.getServiceName(), state.getAlertMessage(), 3);
+            state.setRecalledMemories(memories);
+            if (!memories.isEmpty()) {
+                String recallSummary = memories.stream()
+                        .map(m -> m.title() + " (sim=" + m.similarityScore() + ")")
+                        .reduce((a, b) -> a + "；" + b).orElse("");
+                eventHub.publish(runId, AgentEventType.THOUGHT, "memory_recall", Map.of(
+                        "thought", "从长期故障记忆库（" + memoryService.backendMode() + "）召回 "
+                                + memories.size() + " 条相似历史复盘：" + recallSummary,
+                        "recalledCount", memories.size(),
+                        "memoryIds", memories.stream().map(IncidentMemory::memoryId).toList()
+                ));
+            }
+            approvalService.saveCheckpoint(state, "memory_recall");
 
             continueLoop(state);
         } catch (Exception ex) {
@@ -304,6 +333,17 @@ public class AgentOrchestrator {
                 state.setFinalReport(response.content());
                 state.setStatus(RunStatus.COMPLETED);
                 approvalService.saveCheckpoint(state, "end");
+                try {
+                    String title = (state.getServiceName() == null ? "service" : state.getServiceName())
+                            + " " + (state.getIncidentId() == null ? state.getRunId() : state.getIncidentId()) + " 排障复盘";
+                    String condensed = contextCompressor.compressToolOutput("postmortem", response.content(), 600).compressedText();
+                    memoryService.recordWithConflictResolution(
+                            state.getServiceName(), "POSTMORTEM", title, condensed,
+                            Map.of("runId", runId, "incidentId", state.getIncidentId() == null ? "" : state.getIncidentId())
+                    );
+                } catch (Exception memEx) {
+                    log.warn("Failed to archive postmortem memory for runId={}: {}", runId, memEx.getMessage());
+                }
                 eventHub.publish(runId, AgentEventType.FINAL_ANSWER, "synthesizer", Map.of(
                         "report", response.content(),
                         "stepCount", state.getStepCount(),
@@ -391,7 +431,8 @@ public class AgentOrchestrator {
                 return;
             }
 
-            ToolExecutionResult result = tool.execute(callId, response.toolArgs());
+            ToolExecutionResult rawResult = tool.execute(callId, response.toolArgs());
+            ToolExecutionResult result = compressIfVerbose(rawResult);
             consecutiveFailures = result.success() ? 0 : consecutiveFailures + 1;
             state.addObservation(result);
             approvalService.saveCheckpoint(state, "tool_executor:" + tool.descriptor().name());
@@ -468,6 +509,26 @@ public class AgentOrchestrator {
             toolRegistry.findByName(name).ifPresent(t -> restored.add(t.descriptor()));
         }
         return restored.isEmpty() ? List.copyOf(toolRegistry.listDescriptors()) : restored;
+    }
+
+    private ToolExecutionResult compressIfVerbose(ToolExecutionResult result) {
+        String rawDataStr = String.valueOf(result.data());
+        if (rawDataStr.length() <= ContextCompressor.DEFAULT_MAX_CHARS) {
+            return result;
+        }
+        ContextCompressor.CompressionResult compressed =
+                contextCompressor.compressToolOutput(result.toolName(), rawDataStr, ContextCompressor.DEFAULT_MAX_CHARS);
+        Map<String, Object> compactData = new LinkedHashMap<>();
+        compactData.put("compressed", true);
+        compactData.put("originalChars", compressed.originalChars());
+        compactData.put("compressedChars", compressed.compressedChars());
+        compactData.put("savedPct", compressed.savedPct());
+        compactData.put("content", compressed.compressedText());
+        return new ToolExecutionResult(
+                result.callId(), result.toolName(), result.success(),
+                result.summary() + " [已压缩节省 " + compressed.savedPct() + "%]",
+                compactData, result.latencyMs(), result.errorMessage()
+        );
     }
 
     private void failRun(GraphState state, Exception ex) {

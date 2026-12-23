@@ -71,6 +71,23 @@ CREATE TABLE IF NOT EXISTS agent_spans (
     started_at        TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS incident_memories (
+    memory_id       VARCHAR(64) PRIMARY KEY,
+    service_name    VARCHAR(128) NOT NULL,
+    memory_type     VARCHAR(32) NOT NULL,
+    title           VARCHAR(255) NOT NULL,
+    content         CLOB NOT NULL,
+    metadata_json   CLOB,
+    embedding_json  CLOB,
+    superseded_by   VARCHAR(64),
+    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_incident_memories_service
+    ON incident_memories(service_name, is_active);
+
 CREATE TABLE IF NOT EXISTS eval_runs (
     eval_id         VARCHAR(64) PRIMARY KEY,
     suite_name      VARCHAR(128) NOT NULL,

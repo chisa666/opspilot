@@ -95,7 +95,7 @@
   <header>
     <div class="brand">
       <span>OpsPilot</span>
-      <span class="badge">M3 · Durable Checkpoints + Redis Stream</span>
+      <span class="badge">M4 · pgvector Memory + Sandbox Pool</span>
       <span class="badge ok" id="healthBadge">检查中...</span>
     </div>
     <div class="stats" id="runStats">等待启动排障任务</div>
@@ -158,7 +158,7 @@
         fetch('/api/tools').then(r => r.json())
       ]);
       document.getElementById('healthBadge').textContent =
-        `${health.status} · DB:${health.persistenceBackend} · Stream:${health.streamBackend} · Lock:${health.lockBackend} · LLM:${health.llmMode}`;
+        `${health.status} · DB:${health.persistenceBackend} · Mem:${health.memoryBackend} · Stream:${health.streamBackend} · Sandbox:${health.sandboxMode}`;
 
       scenarios = scList;
       allTools = tools;

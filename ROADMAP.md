@@ -26,9 +26,10 @@
 - [x] 将事件存储升级为 **`RedisStreamEventStore`**（`opspilot:stream:*`），并在真实 `postgres` + `redis` 统一容器上完成端到端联调与 `Last-Event-ID` 补发验证
 
 ## Milestone 4：分层记忆 + Context 压缩 + Docker 沙箱预热池
-- [ ] 短期记忆滑动窗口 + 超长日志/工具输出异步摘要压缩
-- [ ] 长期记忆接入 `pgvector` HNSW 检索，实现历史故障复盘召回与**新旧事实冲突消解/失效标记**
-- [ ] 在 `opspilot-sandbox` 基于 `docker-java` 实现带 CPU/内存/网络限制的**容器预热池（Warm Pool）**，压低诊断脚本冷启动延迟
+- [x] 将语义嵌入升级至 **1536 维**（直接对齐 PostgreSQL `vector(1536)` HNSW 索引列）
+- [x] 实现 **`ContextCompressor`**：超长日志去重压缩（保留 ERROR/WARN/SQL 高信噪比行）+ 滑动窗口与滚动摘要（稳定 LLM KV-Cache 前缀）
+- [x] 实现 **`LayeredMemoryService`** + `pgvector` HNSW 余弦检索（H2 本地回退）+ **新旧事实冲突消解**（自动将旧记录置为 `is_active=false` 并关联 `superseded_by`）
+- [x] 实现 **`DockerWarmPoolSandboxExecutor`**（复用本机 `eclipse-temurin:17-jre`，`--pull=never --network none --memory 128m --cpus 0.50 --pids-limit 64`，实测预热池执行耗时 **191~216ms**，高危命令 0ms 拦截，退出零残留）
 
 ## Milestone 5：OpenTelemetry + Record/Replay + 自动化评测与压测报告
 - [ ] 接入 Micrometer + OpenTelemetry + Jaeger，记录 `Trace -> Span(LLM/Tool/Memory/Guardrail)` 耗时、TTFT、Token 与成本归因

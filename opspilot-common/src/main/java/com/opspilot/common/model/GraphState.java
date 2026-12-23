@@ -24,6 +24,7 @@ public class GraphState {
     private List<String> selectedTools = new ArrayList<>();
     private Map<String, Object> routingMetrics = new LinkedHashMap<>();
     private List<ToolExecutionResult> toolObservations = new ArrayList<>();
+    private List<IncidentMemory> recalledMemories = new ArrayList<>();
     private ApprovalRequest pendingApproval;
     private List<ApprovalRequest> approvalHistory = new ArrayList<>();
     private CheckpointRecord latestCheckpoint;
@@ -180,6 +181,15 @@ public class GraphState {
 
     public void setToolObservations(List<ToolExecutionResult> toolObservations) {
         this.toolObservations = new ArrayList<>(toolObservations);
+    }
+
+    public List<IncidentMemory> getRecalledMemories() {
+        return Collections.unmodifiableList(recalledMemories);
+    }
+
+    public void setRecalledMemories(List<IncidentMemory> recalledMemories) {
+        this.recalledMemories = recalledMemories == null ? new ArrayList<>() : new ArrayList<>(recalledMemories);
+        this.updatedAt = Instant.now();
     }
 
     public ApprovalRequest getPendingApproval() {

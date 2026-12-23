@@ -4,6 +4,7 @@ import com.opspilot.common.model.AgentEvent;
 import com.opspilot.common.model.ApprovalRequest;
 import com.opspilot.common.model.CheckpointRecord;
 import com.opspilot.common.model.GraphState;
+import com.opspilot.common.model.IncidentMemory;
 import com.opspilot.common.model.IncidentScenario;
 import com.opspilot.common.model.RunSummary;
 import com.opspilot.common.model.ToolDescriptor;
@@ -12,6 +13,8 @@ import com.opspilot.core.guardrail.ApprovalDecisionRequest;
 import com.opspilot.core.guardrail.ApprovalService;
 import com.opspilot.core.guardrail.IdempotencyAndLockService;
 import com.opspilot.core.llm.LlmClient;
+import com.opspilot.core.memory.LayeredMemoryService;
+import com.opspilot.core.memory.MemoryUpsertResult;
 import com.opspilot.core.persistence.RunStateRepository;
 import com.opspilot.core.routing.HybridToolRouter;
 import com.opspilot.core.routing.ToolRouteResult;
@@ -19,6 +22,8 @@ import com.opspilot.core.stream.SseEventHub;
 import com.opspilot.mcp.scenario.SimulatedIncidentStore;
 import com.opspilot.mcp.tool.OpsToolRegistry;
 import com.opspilot.sandbox.SandboxExecutor;
+import com.opspilot.sandbox.SandboxRequest;
+import com.opspilot.sandbox.SandboxResult;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -48,6 +53,7 @@ public class OpsPilotController {
     private final ApprovalService approvalService;
     private final IdempotencyAndLockService lockService;
     private final RunStateRepository runStateRepository;
+    private final LayeredMemoryService memoryService;
     private final SseEventHub eventHub;
     private final LlmClient llmClient;
     private final SandboxExecutor sandboxExecutor;
@@ -60,6 +66,7 @@ public class OpsPilotController {
             ApprovalService approvalService,
             IdempotencyAndLockService lockService,
             RunStateRepository runStateRepository,
+            LayeredMemoryService memoryService,
             SseEventHub eventHub,
             LlmClient llmClient,
             SandboxExecutor sandboxExecutor
@@ -71,6 +78,7 @@ public class OpsPilotController {
         this.approvalService = approvalService;
         this.lockService = lockService;
         this.runStateRepository = runStateRepository;
+        this.memoryService = memoryService;
         this.eventHub = eventHub;
         this.llmClient = llmClient;
         this.sandboxExecutor = sandboxExecutor;
@@ -85,6 +93,7 @@ public class OpsPilotController {
                 Map.entry("sandboxMode", sandboxExecutor.mode()),
                 Map.entry("lockBackend", lockService.backendMode()),
                 Map.entry("persistenceBackend", runStateRepository.backendMode()),
+                Map.entry("memoryBackend", memoryService.backendMode()),
                 Map.entry("streamBackend", eventHub.backendMode()),
                 Map.entry("toolCount", toolRegistry.size()),
                 Map.entry("scenarioCount", incidentStore.findAll().size()),
@@ -198,6 +207,58 @@ public class OpsPilotController {
         }
     }
 
+    @GetMapping("/memories")
+    public List<IncidentMemory> listMemories(
+            @RequestParam(value = "service", required = false, defaultValue = "") String service,
+            @RequestParam(value = "activeOnly", defaultValue = "true") boolean activeOnly
+    ) {
+        return memoryService.listByService(service, activeOnly);
+    }
+
+    @GetMapping("/memories/search")
+    public List<IncidentMemory> searchMemories(
+            @RequestParam(value = "service", required = false, defaultValue = "") String service,
+            @RequestParam("query") String query,
+            @RequestParam(value = "topK", defaultValue = "3") int topK
+    ) {
+        return memoryService.recall(service, query, topK);
+    }
+
+    @PostMapping("/memories")
+    public MemoryUpsertResult createMemory(@RequestBody CreateMemoryRequest request) {
+        return memoryService.recordWithConflictResolution(
+                request.serviceName(),
+                request.memoryType(),
+                request.title(),
+                request.content(),
+                request.metadata() == null ? Map.of() : request.metadata()
+        );
+    }
+
+    @PostMapping("/sandbox/execute")
+    public SandboxResult executeSandbox(@RequestBody SandboxExecuteRequest request) {
+        String runId = (request.runId() == null || request.runId().isBlank()) ? "manual" : request.runId();
+        String lang = (request.language() == null || request.language().isBlank()) ? "sh" : request.language();
+        return sandboxExecutor.execute(new SandboxRequest(runId, lang, request.script(), request.timeoutSeconds(), Map.of()));
+    }
+
+    @GetMapping("/sandbox/stats")
+    public Map<String, Object> sandboxStats() {
+        return sandboxExecutor.stats();
+    }
+
     public record StartRunRequest(String incidentId, String alertMessage) {
+    }
+
+    public record CreateMemoryRequest(
+            String serviceName,
+            String memoryType,
+            String title,
+            String content,
+            Map<String, Object> metadata
+    ) {
+    }
+
+    public record SandboxExecuteRequest(String runId, String language, String script, long timeoutSeconds) {
     }
 }
