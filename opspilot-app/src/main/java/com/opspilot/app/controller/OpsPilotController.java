@@ -1,6 +1,7 @@
 package com.opspilot.app.controller;
 
 import com.opspilot.common.model.AgentEvent;
+import com.opspilot.common.model.AgentTrace;
 import com.opspilot.common.model.ApprovalRequest;
 import com.opspilot.common.model.CheckpointRecord;
 import com.opspilot.common.model.GraphState;
@@ -15,10 +16,16 @@ import com.opspilot.core.guardrail.IdempotencyAndLockService;
 import com.opspilot.core.llm.LlmClient;
 import com.opspilot.core.memory.LayeredMemoryService;
 import com.opspilot.core.memory.MemoryUpsertResult;
+import com.opspilot.core.observability.AgentTraceService;
 import com.opspilot.core.persistence.RunStateRepository;
 import com.opspilot.core.routing.HybridToolRouter;
 import com.opspilot.core.routing.ToolRouteResult;
 import com.opspilot.core.stream.SseEventHub;
+import com.opspilot.eval.DefaultEvalRunner;
+import com.opspilot.eval.benchmark.EvalComparisonReport;
+import com.opspilot.eval.replay.RecordedTrajectory;
+import com.opspilot.eval.replay.ReplayReport;
+import com.opspilot.eval.replay.RunTrajectoryRecorder;
 import com.opspilot.mcp.scenario.SimulatedIncidentStore;
 import com.opspilot.mcp.tool.OpsToolRegistry;
 import com.opspilot.sandbox.SandboxExecutor;
@@ -54,6 +61,9 @@ public class OpsPilotController {
     private final IdempotencyAndLockService lockService;
     private final RunStateRepository runStateRepository;
     private final LayeredMemoryService memoryService;
+    private final AgentTraceService traceService;
+    private final RunTrajectoryRecorder trajectoryRecorder;
+    private final DefaultEvalRunner evalRunner;
     private final SseEventHub eventHub;
     private final LlmClient llmClient;
     private final SandboxExecutor sandboxExecutor;
@@ -67,6 +77,9 @@ public class OpsPilotController {
             IdempotencyAndLockService lockService,
             RunStateRepository runStateRepository,
             LayeredMemoryService memoryService,
+            AgentTraceService traceService,
+            RunTrajectoryRecorder trajectoryRecorder,
+            DefaultEvalRunner evalRunner,
             SseEventHub eventHub,
             LlmClient llmClient,
             SandboxExecutor sandboxExecutor
@@ -79,6 +92,9 @@ public class OpsPilotController {
         this.lockService = lockService;
         this.runStateRepository = runStateRepository;
         this.memoryService = memoryService;
+        this.traceService = traceService;
+        this.trajectoryRecorder = trajectoryRecorder;
+        this.evalRunner = evalRunner;
         this.eventHub = eventHub;
         this.llmClient = llmClient;
         this.sandboxExecutor = sandboxExecutor;
@@ -245,6 +261,48 @@ public class OpsPilotController {
     @GetMapping("/sandbox/stats")
     public Map<String, Object> sandboxStats() {
         return sandboxExecutor.stats();
+    }
+
+    @GetMapping("/runs/{runId}/trace")
+    public ResponseEntity<AgentTrace> getRunTrace(@PathVariable String runId) {
+        return traceService.findTraceByRunId(runId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    @GetMapping("/traces")
+    public List<AgentTrace> listTraces(@RequestParam(value = "limit", defaultValue = "20") int limit) {
+        return traceService.listRecentTraces(limit);
+    }
+
+    @GetMapping("/runs/{runId}/record")
+    public ResponseEntity<?> recordRun(@PathVariable String runId) {
+        try {
+            return ResponseEntity.ok(trajectoryRecorder.recordFromRun(runId));
+        } catch (NoSuchElementException ex) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", ex.getMessage()));
+        }
+    }
+
+    @PostMapping("/runs/{runId}/replay")
+    public ResponseEntity<?> replayRun(@PathVariable String runId) {
+        try {
+            RecordedTrajectory trajectory = trajectoryRecorder.recordFromRun(runId);
+            ReplayReport report = trajectoryRecorder.replayOffline(trajectory);
+            return ResponseEntity.ok(report);
+        } catch (NoSuchElementException ex) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", ex.getMessage()));
+        }
+    }
+
+    @PostMapping("/eval/benchmark")
+    public EvalComparisonReport runEvalBenchmark() {
+        return evalRunner.runComparativeBenchmark();
+    }
+
+    @GetMapping("/eval/runs")
+    public List<Map<String, Object>> listEvalRuns(@RequestParam(value = "limit", defaultValue = "20") int limit) {
+        return evalRunner.listRecentEvals(limit);
     }
 
     public record StartRunRequest(String incidentId, String alertMessage) {

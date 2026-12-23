@@ -20,6 +20,7 @@ import com.opspilot.core.guardrail.ToolArgumentValidator;
 import com.opspilot.core.llm.LlmClient;
 import com.opspilot.core.llm.LlmResponse;
 import com.opspilot.core.memory.LayeredMemoryService;
+import com.opspilot.core.observability.AgentTraceService;
 import com.opspilot.core.persistence.RunStateRepository;
 import com.opspilot.core.routing.HybridToolRouter;
 import com.opspilot.core.routing.ToolRouteResult;
@@ -69,6 +70,7 @@ public class AgentOrchestrator {
     private final AgentGuardrailProperties guardrailProperties;
     private final LayeredMemoryService memoryService;
     private final ContextCompressor contextCompressor;
+    private final AgentTraceService traceService;
     private final SseEventHub eventHub;
     private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, GraphState> runs = new ConcurrentHashMap<>();
@@ -87,6 +89,7 @@ public class AgentOrchestrator {
             AgentGuardrailProperties guardrailProperties,
             LayeredMemoryService memoryService,
             ContextCompressor contextCompressor,
+            AgentTraceService traceService,
             SseEventHub eventHub
     ) {
         this.llmClient = llmClient;
@@ -100,6 +103,7 @@ public class AgentOrchestrator {
         this.guardrailProperties = guardrailProperties;
         this.memoryService = memoryService;
         this.contextCompressor = contextCompressor;
+        this.traceService = traceService;
         this.eventHub = eventHub;
     }
 
@@ -126,6 +130,7 @@ public class AgentOrchestrator {
         String runId = state.getRunId();
         try {
             state.setStatus(RunStatus.RUNNING);
+            traceService.startTrace(runId);
             approvalService.saveCheckpoint(state, "init");
 
             eventHub.publish(runId, AgentEventType.RUN_STARTED, "init", Map.of(
@@ -139,7 +144,13 @@ public class AgentOrchestrator {
                     "virtualThread", Thread.currentThread().isVirtual()
             ));
 
+            long routeStart = System.currentTimeMillis();
             ToolRouteResult routeResult = toolRouter.route(state.getAlertMessage(), DEFAULT_TOP_K_TOOLS);
+            long routeMs = System.currentTimeMillis() - routeStart;
+            traceService.recordSpan(runId, "TOOL_ROUTER", "hybrid_tool_rag", "OK", routeMs, 0, 0,
+                    Map.of("totalTools", routeResult.totalToolCount(),
+                            "selectedTools", routeResult.selectedToolCount(),
+                            "tokenSavedPct", routeResult.tokenSavedPct()), null);
             runRoutedTools.put(runId, routeResult.selectedTools());
             state.setSelectedTools(routeResult.selectedTools().stream().map(ToolDescriptor::name).toList());
 
@@ -162,7 +173,11 @@ public class AgentOrchestrator {
                     "backend", memoryService.backendMode(),
                     "service", state.getServiceName() == null ? "" : state.getServiceName()
             ));
+            long memStart = System.currentTimeMillis();
             List<IncidentMemory> memories = memoryService.recall(state.getServiceName(), state.getAlertMessage(), 3);
+            long memMs = System.currentTimeMillis() - memStart;
+            traceService.recordSpan(runId, "MEMORY_RECALL", memoryService.backendMode(), "OK", memMs, 0, 0,
+                    Map.of("recalledCount", memories.size()), null);
             state.setRecalledMemories(memories);
             if (!memories.isEmpty()) {
                 String recallSummary = memories.stream()
@@ -315,8 +330,13 @@ public class AgentOrchestrator {
             int step = state.incrementStep();
             eventHub.publish(runId, AgentEventType.NODE_ENTERED, "planner", Map.of("step", step));
 
+            long llmStart = System.currentTimeMillis();
             LlmResponse response = callLlmWithRetry(state, routedTools);
+            long llmMs = System.currentTimeMillis() - llmStart;
             state.addTokens(response.promptTokens(), response.completionTokens());
+            traceService.recordSpan(runId, "LLM", "plan_step_" + step, "OK", llmMs,
+                    response.promptTokens(), response.completionTokens(),
+                    Map.of("step", step, "finalAnswer", response.finalAnswer()), null);
             eventHub.publish(runId, AgentEventType.THOUGHT, "planner", Map.of(
                     "step", step,
                     "thought", response.thought(),
@@ -333,6 +353,7 @@ public class AgentOrchestrator {
                 state.setFinalReport(response.content());
                 state.setStatus(RunStatus.COMPLETED);
                 approvalService.saveCheckpoint(state, "end");
+                traceService.updateTraceTotals(state);
                 try {
                     String title = (state.getServiceName() == null ? "service" : state.getServiceName())
                             + " " + (state.getIncidentId() == null ? state.getRunId() : state.getIncidentId()) + " 排障复盘";
@@ -405,7 +426,6 @@ public class AgentOrchestrator {
             ));
 
             if (tool.descriptor().riskLevel() == ToolRiskLevel.HIGH_RISK_WRITE) {
-                state.setStatus(RunStatus.WAITING_APPROVAL);
                 CheckpointRecord checkpoint = approvalService.saveCheckpoint(state, "hitl_gate:" + tool.descriptor().name());
                 ApprovalRequest approval = approvalService.createApproval(
                         state,
@@ -415,9 +435,14 @@ public class AgentOrchestrator {
                         tool.descriptor().riskLevel(),
                         response.thought()
                 );
+                // Set pendingApproval BEFORE transitioning status to WAITING_APPROVAL
+                // so polling observers never observe WAITING_APPROVAL with a null approval.
                 state.setPendingApproval(approval);
-                // Re-save checkpoint containing pendingApproval so restart recovery sees it immediately
+                state.setStatus(RunStatus.WAITING_APPROVAL);
                 approvalService.saveCheckpoint(state, "hitl_gate:" + tool.descriptor().name());
+                traceService.recordSpan(runId, "GUARDRAIL", "hitl_pause:" + tool.descriptor().name(), "WAITING",
+                        0L, 0, 0, Map.of("approvalId", approval.approvalId(), "riskLevel", approval.riskLevel().name()), null);
+                traceService.updateTraceTotals(state);
 
                 eventHub.publish(runId, AgentEventType.APPROVAL_REQUIRED, "hitl_gate", Map.of(
                         "approvalId", approval.approvalId(),
@@ -433,6 +458,8 @@ public class AgentOrchestrator {
 
             ToolExecutionResult rawResult = tool.execute(callId, response.toolArgs());
             ToolExecutionResult result = compressIfVerbose(rawResult);
+            traceService.recordSpan(runId, "TOOL", result.toolName(), result.success() ? "OK" : "FAIL",
+                    result.latencyMs(), 0, 0, Map.of("callId", result.callId()), result.errorMessage());
             consecutiveFailures = result.success() ? 0 : consecutiveFailures + 1;
             state.addObservation(result);
             approvalService.saveCheckpoint(state, "tool_executor:" + tool.descriptor().name());
@@ -537,6 +564,9 @@ public class AgentOrchestrator {
         state.setErrorMessage(ex.getMessage());
         try {
             approvalService.saveCheckpoint(state, "error");
+            traceService.recordSpan(state.getRunId(), "GUARDRAIL", "run_error", "ERROR",
+                    0L, 0, 0, Map.of(), ex.getMessage());
+            traceService.updateTraceTotals(state);
         } catch (Exception persistEx) {
             log.warn("Failed to persist error checkpoint for runId={}", state.getRunId(), persistEx);
         }

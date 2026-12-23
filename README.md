@@ -61,7 +61,14 @@ mvn -pl opspilot-app spring-boot:run "-Dspring-boot.run.profiles=docker"
 - `GET /api/approvals` / `GET /api/runs/{runId}/approvals` — 查询高危操作审批记录
 - `POST /api/approvals/{approvalId}/decision` — 批准或拒绝高危写操作（防重复提交返回 `409 Conflict`）
 
+## 实测量化指标（PG17 + Redis Stack + JMeter 5.6.3）
+
+- **30 用例对比评测（`full-tools` vs `tool-rag`）**：Token 节省 **`77.7%`**（`19,504 → 4,352`）、工具精确率 **`0.0808 → 0.5042`（6.2×）**、召回率 **`95.83%`**、通过率 **`30/30 (100%)`**、高危护栏拦截率 **`100%`**、平均耗时 **`364.5ms`**
+- **JMeter 50 并发 × 20 循环压测**：`2,000` 请求、**`0%` 错误率**、**QPS `1,067.2/s`**、**`P50=2ms` / `P95=6ms` / `P99=9ms`**
+- **Docker 容器预热池（`--network none`）**：单次隔离执行 **`191~216ms`**、高危命令 **`0ms` 拦截**、退出零残留
+
 ## 文档
 
 - [系统架构设计](./ARCHITECTURE.md)
 - [5 里程碑全量路线图](./ROADMAP.md)
+- [简历量化数据与大厂面试通关手册（含框架对比）](./INTERVIEW_PREP.md)

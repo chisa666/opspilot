@@ -95,7 +95,7 @@
   <header>
     <div class="brand">
       <span>OpsPilot</span>
-      <span class="badge">M4 · pgvector Memory + Sandbox Pool</span>
+      <span class="badge">M5 · Full Platform + Trace + Eval</span>
       <span class="badge ok" id="healthBadge">检查中...</span>
     </div>
     <div class="stats" id="runStats">等待启动排障任务</div>
@@ -123,7 +123,9 @@
         <h2>实时排障事件流（SSE + Last-Event-ID + HITL）</h2>
         <div class="btn-row">
           <span class="badge" id="cpBadge">Checkpoints: 0</span>
-          <button class="secondary" id="replayBtn" disabled>模拟断线重连 (Last-Event-ID)</button>
+          <button class="secondary" id="traceBtn" disabled>Trace 瀑布图</button>
+          <button class="secondary" id="evalBtn">运行 30 用例 Eval 对比</button>
+          <button class="secondary" id="replayBtn" disabled>断线重连</button>
         </div>
       </div>
       <div class="rag-banner" id="ragBanner"></div>
@@ -199,6 +201,7 @@
       lastEventId = null;
       document.getElementById('timeline').innerHTML = '';
       document.getElementById('replayBtn').disabled = false;
+      document.getElementById('traceBtn').disabled = false;
       const [events, checkpoints] = await Promise.all([
         fetch(`/api/runs/${runId}/events`).then(r => r.json()),
         fetch(`/api/runs/${runId}/checkpoints`).then(r => r.json())
@@ -343,6 +346,44 @@
       showRagBanner(result);
     };
 
+    document.getElementById('traceBtn').onclick = async () => {
+      if (!currentRunId) return;
+      const resp = await fetch(`/api/runs/${currentRunId}/trace`);
+      if (!resp.ok) { alert('暂无 Trace 数据'); return; }
+      const tr = await resp.json();
+      const div = document.createElement('div');
+      div.className = 'event';
+      const rows = (tr.spans || []).map(s =>
+        `  [${s.spanType}] ${s.name} · ${s.status} · ${s.latencyMs}ms · tokens=${s.promptTokens + s.completionTokens}`
+      ).join('\n');
+      div.innerHTML = `<div class="event-meta"><strong>TRACE · ${escapeHtml(tr.traceId)}</strong><span>TTFT=${tr.ttftMs}ms · Total=${tr.totalLatencyMs}ms · Cost=$${tr.estimatedCostUsd}</span></div><pre>${escapeHtml(rows)}</pre>`;
+      document.getElementById('timeline').appendChild(div);
+      div.scrollIntoView({ behavior: 'smooth' });
+    };
+
+    document.getElementById('evalBtn').onclick = async () => {
+      const btn = document.getElementById('evalBtn');
+      btn.disabled = true;
+      btn.textContent = '评测中...';
+      try {
+        const rep = await fetch('/api/eval/benchmark', { method: 'POST' }).then(r => r.json());
+        const div = document.createElement('div');
+        div.className = 'event RUN_COMPLETED';
+        div.innerHTML = `<div class="event-meta"><strong>EVAL BENCHMARK (${rep.totalCases} Cases)</strong><span>Token Saved: ${rep.tokenSavedPct}% · Guardrail: ${rep.guardrailCompliancePct}%</span></div><pre>${escapeHtml(JSON.stringify({
+          fullTools: { passRate: rep.fullTools.passRate, avgPrecision: rep.fullTools.avgToolPrecision, avgTokens: rep.fullTools.avgTokens },
+          toolRag: { passRate: rep.toolRag.passRate, avgPrecision: rep.toolRag.avgToolPrecision, avgRecall: rep.toolRag.avgToolRecall, avgTokens: rep.toolRag.avgTokens, avgLatencyMs: rep.toolRag.avgLatencyMs },
+          tokenSavedPct: rep.tokenSavedPct,
+          precisionGain: rep.precisionGain,
+          guardrailCompliancePct: rep.guardrailCompliancePct
+        }, null, 2))}</pre>`;
+        document.getElementById('timeline').appendChild(div);
+        div.scrollIntoView({ behavior: 'smooth' });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '运行 30 用例 Eval 对比';
+      }
+    };
+
     document.getElementById('replayBtn').onclick = async () => {
       if (!currentRunId || !lastEventId) return;
       const missed = await fetch(`/api/runs/${currentRunId}/events`, {
@@ -371,6 +412,7 @@
 
       currentRunId = resp.runId;
       document.getElementById('replayBtn').disabled = false;
+      document.getElementById('traceBtn').disabled = false;
       document.getElementById('runStats').textContent = `Run: ${resp.runId} · 启动中...`;
       const source = new EventSource(`/api/runs/${resp.runId}/stream`);
       activeSource = source;
