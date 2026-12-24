@@ -4,9 +4,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.opspilot.common.model.ApprovalRequest;
 import com.opspilot.common.model.CheckpointRecord;
 import com.opspilot.common.model.GraphState;
+import com.opspilot.common.model.OutboxTask;
+import com.opspilot.common.model.RunStatus;
 import com.opspilot.common.model.ToolRiskLevel;
 import com.opspilot.core.persistence.RunStateRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -21,11 +24,13 @@ import java.util.TreeMap;
 import java.util.UUID;
 
 /**
- * Manages HITL approval gates and node checkpoints backed by durable JDBC persistence
- * with database-level atomic CAS status transition (preventing duplicate execution across instances).
+ * Manages HITL approval gates, monotonically versioned node checkpoints,
+ * and transactional Outbox task creation (CAS approval + run status + outbox task in ONE DB transaction).
  */
 @Service
 public class ApprovalService {
+
+    public static final String TASK_TYPE_APPROVAL_RESUME = "APPROVAL_RESUME";
 
     private final RunStateRepository repository;
     private final ObjectMapper objectMapper;
@@ -35,11 +40,16 @@ public class ApprovalService {
         this.objectMapper = objectMapper;
     }
 
+    public record ApprovalDecisionOutcome(ApprovalRequest approval, OutboxTask outboxTask) {
+    }
+
     public CheckpointRecord saveCheckpoint(GraphState state, String nodeName) {
         repository.upsertRun(state);
         String cpId = "cp-" + UUID.randomUUID().toString().substring(0, 8);
+        int nextVersion = repository.nextCheckpointVersion(state.getRunId());
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("runId", state.getRunId());
+        snapshot.put("version", nextVersion);
         snapshot.put("incidentId", state.getIncidentId());
         snapshot.put("serviceName", state.getServiceName());
         snapshot.put("stepCount", state.getStepCount());
@@ -58,7 +68,7 @@ public class ApprovalService {
         }
 
         CheckpointRecord cp = new CheckpointRecord(
-                cpId, state.getRunId(), state.getStepCount(), nodeName, snapshot, Instant.now()
+                cpId, state.getRunId(), nextVersion, state.getStepCount(), nodeName, snapshot, Instant.now()
         );
         repository.saveCheckpoint(cp);
         state.setLatestCheckpoint(cp);
@@ -73,8 +83,13 @@ public class ApprovalService {
             ToolRiskLevel riskLevel,
             String reason
     ) {
-        String approvalId = "apr-" + UUID.randomUUID().toString().substring(0, 8);
         String idempotencyKey = buildIdempotencyKey(state.getRunId(), toolName, arguments);
+        // Idempotent reuse prevents UNIQUE constraint collisions during crash recovery
+        Optional<ApprovalRequest> existing = repository.findApprovalByIdempotencyKey(idempotencyKey);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        String approvalId = "apr-" + UUID.randomUUID().toString().substring(0, 8);
         ApprovalRequest req = new ApprovalRequest(
                 approvalId,
                 state.getRunId(),
@@ -93,10 +108,16 @@ public class ApprovalService {
     }
 
     /**
-     * Atomically transitions an approval from PENDING to APPROVED or REJECTED using SQL CAS.
-     * Throws NoSuchElementException (404) if missing, or IllegalStateException (409) if already decided.
+     * Atomically transitions approval status via CAS, updates agent_runs status to RUNNING,
+     * and inserts a durable PENDING Outbox task in the exact same database transaction.
      */
-    public ApprovalRequest decide(String approvalId, boolean approved, String reviewer, String comment) {
+    @Transactional
+    public ApprovalDecisionOutcome decideAndEnqueueOutbox(
+            String approvalId,
+            boolean approved,
+            String reviewer,
+            String comment
+    ) {
         String newStatus = approved ? "APPROVED" : "REJECTED";
         boolean updated = repository.atomicUpdateApprovalStatus(
                 approvalId, "PENDING", newStatus, reviewer, comment
@@ -108,8 +129,37 @@ public class ApprovalService {
             }
             throw new IllegalStateException("审批单 [" + approvalId + "] 已处理，当前状态: " + existing.get().status());
         }
-        return repository.findApprovalById(approvalId)
+        ApprovalRequest approval = repository.findApprovalById(approvalId)
                 .orElseThrow(() -> new NoSuchElementException("Approval request not found after update: " + approvalId));
+
+        repository.updateRunStatus(approval.runId(), RunStatus.RUNNING);
+
+        Instant now = Instant.now();
+        OutboxTask task = new OutboxTask(
+                "obx-" + UUID.randomUUID().toString().substring(0, 8),
+                TASK_TYPE_APPROVAL_RESUME,
+                approval.runId(),
+                approval.approvalId(),
+                Map.of(
+                        "approved", approved,
+                        "reviewer", reviewer == null ? "oncall-engineer" : reviewer,
+                        "comment", comment == null ? "" : comment
+                ),
+                "PENDING",
+                null,
+                null,
+                0,
+                3,
+                null,
+                now,
+                now
+        );
+        repository.insertOutboxTask(task);
+        return new ApprovalDecisionOutcome(approval, task);
+    }
+
+    public ApprovalRequest decide(String approvalId, boolean approved, String reviewer, String comment) {
+        return decideAndEnqueueOutbox(approvalId, approved, reviewer, comment).approval();
     }
 
     public Optional<ApprovalRequest> findById(String approvalId) {

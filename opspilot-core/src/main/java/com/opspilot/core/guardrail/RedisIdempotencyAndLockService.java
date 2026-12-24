@@ -27,6 +27,11 @@ public class RedisIdempotencyAndLockService implements IdempotencyAndLockService
     private static final String LOCK_PREFIX = "opspilot:lock:";
     private static final String IDEMP_PREFIX = "opspilot:idemp:";
 
+    private static final DefaultRedisScript<Long> RENEW_LOCK_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end",
+            Long.class
+    );
+
     private static final DefaultRedisScript<Long> RELEASE_LOCK_SCRIPT = new DefaultRedisScript<>(
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
             Long.class
@@ -44,6 +49,17 @@ public class RedisIdempotencyAndLockService implements IdempotencyAndLockService
     public boolean tryAcquireLock(String lockKey, String ownerToken, Duration ttl) {
         Boolean ok = redisTemplate.opsForValue().setIfAbsent(LOCK_PREFIX + lockKey, ownerToken, ttl);
         return Boolean.TRUE.equals(ok);
+    }
+
+    @Override
+    public boolean renewLock(String lockKey, String ownerToken, Duration ttl) {
+        Long ok = redisTemplate.execute(
+                RENEW_LOCK_SCRIPT,
+                List.of(LOCK_PREFIX + lockKey),
+                ownerToken,
+                String.valueOf(Math.max(1000L, ttl.toMillis()))
+        );
+        return Long.valueOf(1L).equals(ok);
     }
 
     @Override

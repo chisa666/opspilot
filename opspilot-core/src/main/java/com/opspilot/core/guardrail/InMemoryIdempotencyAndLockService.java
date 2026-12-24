@@ -35,6 +35,20 @@ public class InMemoryIdempotencyAndLockService implements IdempotencyAndLockServ
     }
 
     @Override
+    public boolean renewLock(String lockKey, String ownerToken, Duration ttl) {
+        Instant newExpiry = Instant.now().plus(ttl);
+        boolean[] renewed = {false};
+        locks.computeIfPresent(lockKey, (k, existing) -> {
+            if (existing.ownerToken().equals(ownerToken)) {
+                renewed[0] = true;
+                return new LockEntry(ownerToken, newExpiry);
+            }
+            return existing;
+        });
+        return renewed[0];
+    }
+
+    @Override
     public void releaseLock(String lockKey, String ownerToken) {
         locks.computeIfPresent(lockKey, (k, existing) ->
                 existing.ownerToken().equals(ownerToken) ? null : existing);

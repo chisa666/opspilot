@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
 CREATE TABLE IF NOT EXISTS graph_checkpoints (
     checkpoint_id   VARCHAR(64) PRIMARY KEY,
     run_id          VARCHAR(64) NOT NULL REFERENCES agent_runs(run_id) ON DELETE CASCADE,
+    version         INT NOT NULL DEFAULT 0,
     step_number     INT NOT NULL,
     node_name       VARCHAR(128) NOT NULL,
     state_json      JSONB NOT NULL,
@@ -27,6 +28,9 @@ CREATE TABLE IF NOT EXISTS graph_checkpoints (
 
 CREATE INDEX IF NOT EXISTS idx_checkpoints_run_step
     ON graph_checkpoints(run_id, step_number DESC);
+
+CREATE INDEX IF NOT EXISTS idx_checkpoints_run_version
+    ON graph_checkpoints(run_id, version DESC);
 
 CREATE TABLE IF NOT EXISTS approval_requests (
     approval_id     VARCHAR(64) PRIMARY KEY,
@@ -46,6 +50,49 @@ CREATE TABLE IF NOT EXISTS approval_requests (
 
 CREATE INDEX IF NOT EXISTS idx_approvals_run_status
     ON approval_requests(run_id, status);
+
+CREATE TABLE IF NOT EXISTS agent_outbox_tasks (
+    task_id         VARCHAR(64) PRIMARY KEY,
+    task_type       VARCHAR(64) NOT NULL,
+    run_id          VARCHAR(64) NOT NULL REFERENCES agent_runs(run_id) ON DELETE CASCADE,
+    approval_id     VARCHAR(64) NOT NULL UNIQUE,
+    payload_json    JSONB NOT NULL,
+    status          VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+    worker_id       VARCHAR(128),
+    lease_until     TIMESTAMPTZ,
+    retry_count     INT NOT NULL DEFAULT 0,
+    max_retries     INT NOT NULL DEFAULT 3,
+    last_error      TEXT,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_status_lease
+    ON agent_outbox_tasks(status, lease_until, created_at);
+
+CREATE TABLE IF NOT EXISTS tool_execution_records (
+    execution_id    VARCHAR(64) PRIMARY KEY,
+    run_id          VARCHAR(64) NOT NULL REFERENCES agent_runs(run_id) ON DELETE CASCADE,
+    approval_id     VARCHAR(64),
+    action_id       VARCHAR(128) NOT NULL,
+    idempotency_key VARCHAR(128) NOT NULL UNIQUE,
+    tool_name       VARCHAR(128) NOT NULL,
+    arguments_json  JSONB NOT NULL,
+    status          VARCHAR(32) NOT NULL,
+    retry_count     INT NOT NULL DEFAULT 0,
+    result_json     JSONB,
+    error_message   TEXT,
+    reconcile_note  TEXT,
+    started_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at     TIMESTAMPTZ,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_tool_exec_action_status
+    ON tool_execution_records(action_id, status, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_tool_exec_run
+    ON tool_execution_records(run_id, started_at DESC);
 
 CREATE TABLE IF NOT EXISTS incident_memories (
     memory_id       VARCHAR(64) PRIMARY KEY,

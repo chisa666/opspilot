@@ -12,6 +12,8 @@ public interface IdempotencyAndLockService {
 
     boolean tryAcquireLock(String lockKey, String ownerToken, Duration ttl);
 
+    boolean renewLock(String lockKey, String ownerToken, Duration ttl);
+
     void releaseLock(String lockKey, String ownerToken);
 
     Optional<ToolExecutionResult> getCachedIdempotentResult(String idempotencyKey);

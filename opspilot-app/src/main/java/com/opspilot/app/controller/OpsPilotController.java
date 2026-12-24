@@ -7,11 +7,14 @@ import com.opspilot.common.model.CheckpointRecord;
 import com.opspilot.common.model.GraphState;
 import com.opspilot.common.model.IncidentMemory;
 import com.opspilot.common.model.IncidentScenario;
+import com.opspilot.common.model.OutboxTask;
 import com.opspilot.common.model.RunSummary;
 import com.opspilot.common.model.ToolDescriptor;
+import com.opspilot.common.model.ToolExecutionRecord;
 import com.opspilot.common.model.ToolExecutionResult;
 import com.opspilot.common.model.ToolRiskLevel;
 import com.opspilot.core.engine.AgentOrchestrator;
+import com.opspilot.core.engine.OutboxTaskWorker;
 import com.opspilot.core.guardrail.ApprovalDecisionRequest;
 import com.opspilot.core.guardrail.ApprovalService;
 import com.opspilot.core.guardrail.IdempotencyAndLockService;
@@ -67,6 +70,7 @@ import java.util.UUID;
 public class OpsPilotController {
 
     private final AgentOrchestrator orchestrator;
+    private final OutboxTaskWorker outboxTaskWorker;
     private final SimulatedIncidentStore incidentStore;
     private final OpsToolRegistry toolRegistry;
     private final HybridToolRouter toolRouter;
@@ -88,6 +92,7 @@ public class OpsPilotController {
 
     public OpsPilotController(
             AgentOrchestrator orchestrator,
+            OutboxTaskWorker outboxTaskWorker,
             SimulatedIncidentStore incidentStore,
             OpsToolRegistry toolRegistry,
             HybridToolRouter toolRouter,
@@ -108,6 +113,7 @@ public class OpsPilotController {
             @Value("${opspilot.public-demo:false}") boolean publicDemo
     ) {
         this.orchestrator = orchestrator;
+        this.outboxTaskWorker = outboxTaskWorker;
         this.incidentStore = incidentStore;
         this.toolRegistry = toolRegistry;
         this.toolRouter = toolRouter;
@@ -275,6 +281,22 @@ public class OpsPilotController {
     @GetMapping("/runs/{runId}/checkpoints")
     public List<CheckpointRecord> getRunCheckpoints(@PathVariable String runId) {
         return orchestrator.getCheckpoints(runId);
+    }
+
+    @GetMapping("/runs/{runId}/executions")
+    public List<ToolExecutionRecord> getRunExecutions(@PathVariable String runId) {
+        return runStateRepository.findToolExecutionsByRunId(runId);
+    }
+
+    @GetMapping("/outbox/tasks")
+    public List<OutboxTask> listOutboxTasks(@RequestParam(value = "limit", defaultValue = "30") int limit) {
+        return runStateRepository.listRecentOutboxTasks(limit);
+    }
+
+    @PostMapping("/outbox/reconcile")
+    public Map<String, Object> reconcileOutbox() {
+        int processed = outboxTaskWorker.reconcileAndProcessOnce();
+        return Map.of("workerId", outboxTaskWorker.workerId(), "processed", processed);
     }
 
     @PostMapping("/runs/{runId}/resume")

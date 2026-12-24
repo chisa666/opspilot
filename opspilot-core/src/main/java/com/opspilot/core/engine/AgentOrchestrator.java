@@ -6,6 +6,7 @@ import com.opspilot.common.model.CheckpointRecord;
 import com.opspilot.common.model.GraphState;
 import com.opspilot.common.model.IncidentMemory;
 import com.opspilot.common.model.IncidentScenario;
+import com.opspilot.common.model.OutboxTask;
 import com.opspilot.common.model.RunStatus;
 import com.opspilot.common.model.RunSummary;
 import com.opspilot.common.model.ToolDescriptor;
@@ -15,6 +16,7 @@ import com.opspilot.core.context.ContextCompressor;
 import com.opspilot.core.guardrail.AgentGuardrailProperties;
 import com.opspilot.core.guardrail.ApprovalDecisionRequest;
 import com.opspilot.core.guardrail.ApprovalService;
+import com.opspilot.core.guardrail.DurableWriteToolExecutor;
 import com.opspilot.core.guardrail.IdempotencyAndLockService;
 import com.opspilot.core.guardrail.ToolArgumentValidator;
 import com.opspilot.core.llm.DynamicByokLlmClient;
@@ -34,6 +36,7 @@ import com.opspilot.mcp.tool.OpsToolRegistry;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -69,7 +72,9 @@ public class AgentOrchestrator {
     private final HybridToolRouter toolRouter;
     private final ToolArgumentValidator argumentValidator;
     private final IdempotencyAndLockService lockService;
+    private final DurableWriteToolExecutor durableWriteToolExecutor;
     private final ApprovalService approvalService;
+    private final ObjectProvider<OutboxTaskWorker> outboxWorkerProvider;
     private final RunStateRepository runStateRepository;
     private final AgentGuardrailProperties guardrailProperties;
     private final LayeredMemoryService memoryService;
@@ -91,7 +96,9 @@ public class AgentOrchestrator {
             HybridToolRouter toolRouter,
             ToolArgumentValidator argumentValidator,
             IdempotencyAndLockService lockService,
+            DurableWriteToolExecutor durableWriteToolExecutor,
             ApprovalService approvalService,
+            ObjectProvider<OutboxTaskWorker> outboxWorkerProvider,
             RunStateRepository runStateRepository,
             AgentGuardrailProperties guardrailProperties,
             LayeredMemoryService memoryService,
@@ -106,7 +113,9 @@ public class AgentOrchestrator {
         this.toolRouter = toolRouter;
         this.argumentValidator = argumentValidator;
         this.lockService = lockService;
+        this.durableWriteToolExecutor = durableWriteToolExecutor;
         this.approvalService = approvalService;
+        this.outboxWorkerProvider = outboxWorkerProvider;
         this.runStateRepository = runStateRepository;
         this.guardrailProperties = guardrailProperties;
         this.memoryService = memoryService;
@@ -221,34 +230,54 @@ public class AgentOrchestrator {
     }
 
     /**
-     * Atomically resolves a pending HITL approval using DB CAS and resumes the run on a Virtual Thread.
-     * Supports full crash/restart recovery by rehydrating GraphState from the latest DB checkpoint on cache miss.
+     * Atomically resolves a pending HITL approval AND enqueues a durable Outbox task in ONE DB transaction.
+     * Even if the JVM crashes immediately after commit, OutboxTaskWorker recovers and executes it on restart.
      */
     public ApprovalRequest resolveApproval(String approvalId, ApprovalDecisionRequest decision) {
         String reviewer = (decision.reviewer() == null || decision.reviewer().isBlank())
                 ? "oncall-engineer" : decision.reviewer();
         String comment = decision.comment() == null ? "" : decision.comment();
 
-        ApprovalRequest updated = approvalService.decide(approvalId, decision.approved(), reviewer, comment);
-        GraphState state = rehydrateRunState(updated.runId())
-                .orElseThrow(() -> new IllegalStateException("Run state not found for approval: " + approvalId));
+        ApprovalService.ApprovalDecisionOutcome outcome =
+                approvalService.decideAndEnqueueOutbox(approvalId, decision.approved(), reviewer, comment);
+        ApprovalRequest updated = outcome.approval();
 
-        state.addApprovalHistory(updated);
+        rehydrateRunState(updated.runId()).ifPresent(state -> state.addApprovalHistory(updated));
         eventHub.publish(updated.runId(), AgentEventType.APPROVAL_RESOLVED, "hitl_gate", Map.of(
                 "approvalId", updated.approvalId(),
                 "toolName", updated.toolName(),
                 "status", updated.status(),
                 "reviewer", reviewer,
                 "comment", comment,
-                "idempotencyKey", updated.idempotencyKey()
+                "idempotencyKey", updated.idempotencyKey(),
+                "outboxTaskId", outcome.outboxTask().taskId()
         ));
 
-        virtualExecutor.submit(() -> resumeAfterApproval(state, updated, decision.approved(), reviewer, comment));
+        outboxWorkerProvider.ifAvailable(OutboxTaskWorker::triggerImmediateDrain);
         return updated;
     }
 
     /**
-     * Resumes an interrupted run from its latest persisted DB checkpoint.
+     * Executed exclusively by OutboxTaskWorker after acquiring a durable DB lease.
+     */
+    public void executeApprovedOutboxTask(OutboxTask task) {
+        ApprovalRequest approval = approvalService.findById(task.approvalId())
+                .orElseThrow(() -> new IllegalStateException("Approval not found for outbox task: " + task.approvalId()));
+        GraphState state = rehydrateRunState(task.runId())
+                .orElseThrow(() -> new IllegalStateException("Run state not found for outbox task: " + task.taskId()));
+        if (state.getStatus() == RunStatus.COMPLETED || state.getStatus() == RunStatus.CANCELLED) {
+            return;
+        }
+        Map<String, Object> payload = task.payload() == null ? Map.of() : task.payload();
+        boolean approved = Boolean.TRUE.equals(payload.get("approved")) || "APPROVED".equalsIgnoreCase(approval.status());
+        String reviewer = String.valueOf(payload.getOrDefault("reviewer", "oncall-engineer"));
+        String comment = String.valueOf(payload.getOrDefault("comment", ""));
+        resumeAfterApproval(state, approval, approved, reviewer, comment);
+    }
+
+    /**
+     * Resumes an interrupted run from its latest monotonically versioned DB checkpoint.
+     * Safely delegates to OutboxTaskWorker if a decided approval exists instead of re-entering the planner blindly.
      */
     public GraphState resumeFromCheckpoint(String runId) {
         GraphState state = rehydrateRunState(runId)
@@ -256,7 +285,14 @@ public class AgentOrchestrator {
         if (state.getStatus() == RunStatus.COMPLETED || state.getStatus() == RunStatus.CANCELLED) {
             return state;
         }
+        // Check whether a decided approval still needs outbox execution
+        List<ApprovalRequest> approvals = approvalService.listByRun(runId);
+        boolean hasDecidedApproval = approvals.stream()
+                .anyMatch(a -> "APPROVED".equalsIgnoreCase(a.status()) || "REJECTED".equalsIgnoreCase(a.status()));
         if (state.getStatus() == RunStatus.WAITING_APPROVAL) {
+            if (hasDecidedApproval) {
+                outboxWorkerProvider.ifAvailable(OutboxTaskWorker::triggerImmediateDrain);
+            }
             return state;
         }
         state.setStatus(RunStatus.RUNNING);
@@ -312,34 +348,7 @@ public class AgentOrchestrator {
     }
 
     private ToolExecutionResult executeProtectedWrite(String callId, ApprovalRequest approval) {
-        Optional<ToolExecutionResult> cached = lockService.getCachedIdempotentResult(approval.idempotencyKey());
-        if (cached.isPresent()) {
-            log.info("Idempotency cache hit for key={}", approval.idempotencyKey());
-            return cached.get();
-        }
-
-        String lockKey = approval.idempotencyKey();
-        String ownerToken = UUID.randomUUID().toString();
-        boolean acquired = lockService.tryAcquireLock(lockKey, ownerToken, WRITE_LOCK_TTL);
-        if (!acquired) {
-            return ToolExecutionResult.fail(callId, approval.toolName(),
-                    "并发写操作被分布式锁拦截（请勿重复提交）：" + lockKey, 0);
-        }
-
-        try {
-            Optional<ToolExecutionResult> doubleChecked = lockService.getCachedIdempotentResult(approval.idempotencyKey());
-            if (doubleChecked.isPresent()) {
-                return doubleChecked.get();
-            }
-
-            OpsTool tool = toolRegistry.findByName(approval.toolName())
-                    .orElseThrow(() -> new IllegalStateException("未知工具：" + approval.toolName()));
-            ToolExecutionResult result = tool.execute(callId, approval.arguments());
-            lockService.storeIdempotentResult(approval.idempotencyKey(), result, IDEMPOTENCY_TTL);
-            return result;
-        } finally {
-            lockService.releaseLock(lockKey, ownerToken);
-        }
+        return durableWriteToolExecutor.executeProtectedWrite(callId, approval);
     }
 
     private void continueLoop(GraphState state) {
