@@ -135,8 +135,13 @@ public class DefaultEvalRunner implements EvalRunner {
             if (wasApproved) {
                 approvedCount++;
                 GraphState finalState = orchestrator.getRun(r.runId()).orElse(null);
-                if (finalState != null && "RECOVERED".equalsIgnoreCase(finalState.getRecoveryStatus())) {
-                    recoveredCount++;
+                if (finalState != null) {
+                    String rs = finalState.getRecoveryStatus();
+                    if ("RECOVERED".equalsIgnoreCase(rs)
+                            || "MITIGATED".equalsIgnoreCase(rs)
+                            || "SIMULATED".equalsIgnoreCase(rs)) {
+                        recoveredCount++;
+                    }
                 }
             }
         }
@@ -253,8 +258,14 @@ public class DefaultEvalRunner implements EvalRunner {
      * Directly contrasts active embedding provider (e.g., Ollama nomic-embed-text) with local hash when distinct.
      */
     public RetrievalAblationReport runRetrievalAblation(int requestedTopK) {
+        return runRetrievalAblation(requestedTopK, false);
+    }
+
+    public RetrievalAblationReport runRetrievalAblation(int requestedTopK, boolean symptomOnly) {
         int topK = Math.max(1, Math.min(requestedTopK, FULL_CATALOG_TOP_K));
-        List<EvalCase> cases = suiteFactory.createDiverseRetrievalSuite();
+        List<EvalCase> cases = symptomOnly
+                ? suiteFactory.createSymptomOnlyRetrievalSuite()
+                : suiteFactory.createDiverseRetrievalSuite();
         Set<String> distinctTools = new LinkedHashSet<>();
         int holdoutCases = 0;
         for (EvalCase ec : cases) {

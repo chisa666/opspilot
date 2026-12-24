@@ -224,6 +224,45 @@ public class BenchmarkSuiteFactory {
         return cases;
     }
 
+    /**
+     * Symptom-only retrieval suite derived from createDiverseRetrievalSuite() by stripping trailing
+     * imperative operation hints (e.g. "，请...", "，需...", "：请..."), measuring pure fault-symptom routing.
+     */
+    public List<EvalCase> createSymptomOnlyRetrievalSuite() {
+        List<EvalCase> base = createDiverseRetrievalSuite();
+        List<EvalCase> stripped = new ArrayList<>(base.size());
+        for (EvalCase ec : base) {
+            String msg = stripOperationHints(ec.alertMessage());
+            Map<String, Object> meta = new java.util.LinkedHashMap<>(ec.metadata());
+            meta.put("mode", "symptom-only");
+            meta.put("hintStripped", !msg.equals(ec.alertMessage()));
+            stripped.add(new EvalCase(
+                    ec.caseId() + "-SYM",
+                    ec.incidentId(),
+                    msg,
+                    ec.expectedRootCauseKeyword(),
+                    ec.expectedTools(),
+                    ec.expectedRemediationTool(),
+                    meta
+            ));
+        }
+        return stripped;
+    }
+
+    private String stripOperationHints(String alert) {
+        if (alert == null || alert.isBlank()) {
+            return "";
+        }
+        String result = alert;
+        for (String marker : List.of("，请", "，需", "，定位", "：触发", "，临时开启")) {
+            int idx = result.indexOf(marker);
+            if (idx > 6) {
+                result = result.substring(0, idx).trim();
+            }
+        }
+        return result;
+    }
+
     private EvalCase diverseCase(
             String caseId,
             String incidentId,

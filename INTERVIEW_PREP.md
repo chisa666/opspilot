@@ -8,12 +8,12 @@
 
 | 维度 | 指标 | 实测值 | 验证方式 |
 | :--- | :--- | :--- | :--- |
-| **工程规模** | Maven 模块 & 测试 | 6 子模块，**`63/63`** 测试全绿 | `mvn package -B` |
+| **工程规模** | Maven 模块 & 测试 | 6 子模块，**`68/68`** 测试全绿 | `mvn package -B` |
 | **MCP 工具边界** | 目录 / 暴露 / 隔离写 | **52** 目录 / **15** 标准 MCP 只读暴露（`POST /mcp`） / **3** 真实高危写（HITL 隔离） | `Milestone9McpProtocolVerificationTests` + 实机 15/15 |
-| **Eval 写隔离** | `dryRunWrites=true` | 评测全程 **0 真实外部写入**；非预期写提案显式拒绝 | `Milestone14EvalIsolationAndDiverseBenchmarkTests` |
+| **Eval 写隔离** | `dryRunWrites=true` (fail-closed) | 权威读取 `GraphState.runConfig`，缺失配置默认禁写；评测全程 **0 真实写入** | `Milestone14` + `Milestone17` |
 | **审批宕机恢复** | Transactional Outbox + 续租 | 审批提交后清缓存：**5/5 (100%) 恢复**；8 并发 Checkpoint 唯一版本 `1..8`（PG17 `uq_checkpoints_run_version`）；执行期间虚拟线程自动续租 | `Milestone10` + `Milestone15` + 真 PG17 |
-| **写操作可靠性** | 执行事实表 + 恢复探测 | `PENDING→EXECUTING→SUCCESS/FAILED/UNKNOWN` + `verify_recovery` 自动探测 + 周期扫描 + `POST /api/executions/{id}/reconcile` | `DurableWriteToolExecutor` + `PostRemediationVerifier` |
-| **检索消融 (Top-8)** | 30 场景 / 52 工具 / 18 Holdout | `FIXED_TOP_8` `HR@8=0.1620`、`RULES_ONLY` `HR@8=0.1759`、`BM25_ONLY` `R@8=0.9139/HR@8=0.8981`、`VECTOR_ONLY(nomic)` `R@8=0.6778`、`HYBRID_LINEAR(nomic)` `R@8=0.9028/HR@8=0.8796`、`local-hash` `R@8=0.9278` | `POST /api/eval/retrieval?topK=8`（无 fallback） |
+| **写操作可靠性** | 执行事实表 + 统一心跳 + 5 态恢复 | Watchdog 同步刷新 `updated_at` 防误标 `UNKNOWN`；强校验状态转换返回值拒写脏缓存；`SIMULATED / MITIGATED / RECOVERED / NOT_RECOVERED / MANUAL_CONFIRM_REQUIRED` | `DurableWriteToolExecutor` + `PostRemediationVerifier` + `Milestone17` |
+| **检索消融 (Top-8)** | 30 场景 / 52 工具 / 18 Holdout | 完整告警 `BM25 R@8=0.9139` / `HYBRID_LINEAR=0.9028`；**去提示纯症状 `symptomOnly=true`**：`HYBRID_LINEAR(nomic) R@8=0.8000 / HR@8=0.8056` 超越 `BM25(0.7778)` 与 `VECTOR(0.5444)` | `POST /api/eval/retrieval?topK=8[&symptomOnly=true]` |
 | **真实 LLM A/B** | Ollama `qwen3:1.7b` (`LLM_API_USAGE`) | 单步 `INC-001`：`Full-52` `prompt=1,171` vs `Top-8` `prompt=243`（**Prompt 节省 `79.2%`**；Total `1,528→1,029`，节省 `32.7%`）；5 步 `Full-52` 实跑 `prompt=13,542 / comp=2,672` | Ollama `/v1/chat/completions` + `agent_spans` |
 | **Mock 回归口径** | 30 用例 (`MOCK_CHAR_ESTIMATE`) | 显式标注估算口径；护栏指标拆分为 `approvalTriggerRate` / `rejectionZeroWriteRate` / `remediationToolAccuracy` / `recoverySuccessRate` | `POST /api/eval/benchmark` |
 | **跨实例 SSE** | Redis Pub/Sub + 回放缓冲 | 双实例（`:8080` + `:8081`）跨进程实时推送；回放期 `pendingBuffer` 按 `sequence` 升序去重交接，零跳号 | `SseEventHub` + `Milestone15` |
@@ -60,4 +60,4 @@
 - **现象（M13）**：4,000 请求压测中，`GET /api/tools/route` `P50=5ms` 但 **`P99=60,024ms`**（18/1,000 请求超 30s）。
 - **根因**：首波 50 个并发请求同时打到未预热的 `OllamaEmbeddingProvider`，既无并发请求合并，又配了 60s 单请求超时，且缓存超限直接 `cache.clear()`。
 - **治理（M16）**：引入 **`singleflight`（`ConcurrentHashMap<String, CompletableFuture<float[]>>`）** 合并同 Query 并发请求 + **有界 LRU 缓存（`LinkedHashMap` access-ordered，2,048 条）** + **读写超时拆分（单查 `3s` 快速降级，批量 `60s`）** + **启动异步预热**。
-- **复测结果**：核心 4,000 请求中 `GET /api/tools/route` **`P99: 60,024ms → 69ms`（下降 `870×`）**，`0%` 错误率；20 条不同冷查询 50 并发压测 `P50=5ms / P99=1,367ms / max=1,578ms`，零惊群零 fallback。
+- **复测结果**：核心 4,000 请求（短时突发约 `3.19s`）中 `GET /api/tools/route` **`P99: 60,024ms → 69ms`（下降 `870×`）**，`0%` 错误率；20 条不同查询循环 500 请求（首波冷向量 + 稳态 LRU 命中）`P50=5ms / P99=1,367ms / max=1,578ms`，零惊群零 fallback。

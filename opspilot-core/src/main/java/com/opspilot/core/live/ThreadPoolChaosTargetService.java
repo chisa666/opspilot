@@ -223,22 +223,44 @@ public class ThreadPoolChaosTargetService {
         boolean saturated = Boolean.TRUE.equals(snap.get("saturated"));
         int active = ((Number) snap.get("activeCount")).intValue();
         int queued = ((Number) snap.get("queueSize")).intValue();
-        boolean recovered = !saturated && active == 0 && queued == 0;
+        boolean drained = !saturated && active == 0 && queued == 0;
+        boolean cbOpen = circuitBreakerOpen.get();
 
+        String status;
+        boolean mitigated;
+        boolean recovered;
         long probeMs = 0L;
-        if (recovered && !circuitBreakerOpen.get()) {
+
+        if (!drained) {
+            status = "NOT_RECOVERED";
+            mitigated = false;
+            recovered = false;
+        } else if (cbOpen) {
+            // Queue drained via open circuit breaker -> fault is contained, NOT fully recovered yet
+            status = "MITIGATED";
+            mitigated = true;
+            recovered = false;
+        } else {
             try {
                 Future<String> probe = executor.submit(() -> "OK");
                 probe.get(1, TimeUnit.SECONDS);
                 probeMs = System.currentTimeMillis() - t0;
+                status = "RECOVERED";
+                mitigated = true;
+                recovered = true;
             } catch (Exception ex) {
+                status = "NOT_RECOVERED";
+                mitigated = false;
                 recovered = false;
             }
         }
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("target", "thread-pool");
+        res.put("status", status);
+        res.put("mitigated", mitigated);
         res.put("recovered", recovered);
+        res.put("circuitBreakerOpen", cbOpen);
         res.put("probeLatencyMs", probeMs);
         res.put("snapshot", snapshot());
         return res;

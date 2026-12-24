@@ -9,6 +9,7 @@ import com.opspilot.mcp.tool.OpsTool;
 import com.opspilot.mcp.tool.OpsToolRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -23,6 +24,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Executes high-risk write tools with defense-in-depth guarantees:
@@ -36,7 +38,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class DurableWriteToolExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(DurableWriteToolExecutor.class);
-    private static final Duration WRITE_LOCK_TTL = Duration.ofSeconds(30);
     private static final Duration IDEMPOTENCY_TTL = Duration.ofHours(24);
 
     private final RunStateRepository repository;
@@ -44,19 +45,33 @@ public class DurableWriteToolExecutor {
     private final OpsToolRegistry toolRegistry;
     private final ToolExecutionReconciler reconciler;
     private final long crossRunDedupWindowSeconds;
+    private final Duration writeLockTtl;
 
     public DurableWriteToolExecutor(
             RunStateRepository repository,
             IdempotencyAndLockService lockService,
             OpsToolRegistry toolRegistry,
             ToolExecutionReconciler reconciler,
-            @Value("${opspilot.guardrail.cross-run-dedup-window-seconds:600}") long crossRunDedupWindowSeconds
+            long crossRunDedupWindowSeconds
+    ) {
+        this(repository, lockService, toolRegistry, reconciler, crossRunDedupWindowSeconds, 30L);
+    }
+
+    @Autowired
+    public DurableWriteToolExecutor(
+            RunStateRepository repository,
+            IdempotencyAndLockService lockService,
+            OpsToolRegistry toolRegistry,
+            ToolExecutionReconciler reconciler,
+            @Value("${opspilot.guardrail.cross-run-dedup-window-seconds:600}") long crossRunDedupWindowSeconds,
+            @Value("${opspilot.guardrail.write-lock-ttl-seconds:30}") long writeLockTtlSeconds
     ) {
         this.repository = repository;
         this.lockService = lockService;
         this.toolRegistry = toolRegistry;
         this.reconciler = reconciler;
         this.crossRunDedupWindowSeconds = Math.max(0L, crossRunDedupWindowSeconds);
+        this.writeLockTtl = Duration.ofSeconds(Math.max(1L, writeLockTtlSeconds));
     }
 
     public ToolExecutionResult executeProtectedWrite(String callId, ApprovalRequest approval) {
@@ -93,14 +108,16 @@ public class DurableWriteToolExecutor {
 
         // 4. Acquire Redis distributed lock keyed on business actionId + watchdog renewal
         String ownerToken = UUID.randomUUID().toString();
-        boolean acquired = lockService.tryAcquireLock(actionId, ownerToken, WRITE_LOCK_TTL);
+        boolean acquired = lockService.tryAcquireLock(actionId, ownerToken, writeLockTtl);
         if (!acquired) {
             return ToolExecutionResult.fail(callId, approval.toolName(),
                     "并发写操作被分布式锁拦截（相同业务操作正在执行中）：" + actionId, 0);
         }
 
         AtomicBoolean running = new AtomicBoolean(true);
-        Thread watchdog = startLockWatchdog(actionId, ownerToken, running);
+        AtomicBoolean ownershipLost = new AtomicBoolean(false);
+        AtomicReference<String> activeExecutionId = new AtomicReference<>(null);
+        Thread watchdog = startLockWatchdog(actionId, ownerToken, running, ownershipLost, activeExecutionId);
 
         try {
             // 5. Double-check after acquiring lock
@@ -142,10 +159,15 @@ public class DurableWriteToolExecutor {
                     now
             );
             repository.insertToolExecution(pending);
-            repository.transitionToolExecutionStatus(
+            boolean startedExec = repository.transitionToolExecutionStatus(
                     executionId, ToolExecutionStatus.PENDING, ToolExecutionStatus.EXECUTING,
                     null, null, null, false
             );
+            if (!startedExec) {
+                return ToolExecutionResult.fail(callId, approval.toolName(),
+                        "无法进入 EXECUTING 状态，拒绝执行：executionId=" + executionId, 0);
+            }
+            activeExecutionId.set(executionId);
 
             // 7. Execute real/simulated external tool (or isolated dry-run for Eval)
             try {
@@ -169,26 +191,43 @@ public class DurableWriteToolExecutor {
                     result = tool.execute(callId, approval.arguments());
                 }
                 if (result.success()) {
-                    repository.transitionToolExecutionStatus(
+                    boolean transitioned = repository.transitionToolExecutionStatus(
                             executionId, ToolExecutionStatus.EXECUTING, ToolExecutionStatus.SUCCESS,
                             result, null, null, false
                     );
-                    lockService.storeIdempotentResult(idempKey, result, IDEMPOTENCY_TTL);
+                    if (transitioned) {
+                        lockService.storeIdempotentResult(idempKey, result, IDEMPOTENCY_TTL);
+                        return result;
+                    }
+                    log.warn("Execution status ownership lost before SUCCESS commit (likely marked UNKNOWN/reconciled): executionId={}, ownershipLostFlag={}",
+                            executionId, ownershipLost.get());
+                    return ToolExecutionResult.fail(
+                            callId,
+                            approval.toolName(),
+                            "写入返回但执行记录状态已变更（可能已被对账或转 UNKNOWN），拒绝覆盖缓存，请核实 executionId=" + executionId,
+                            result.latencyMs()
+                    );
                 } else {
-                    repository.transitionToolExecutionStatus(
+                    boolean transitioned = repository.transitionToolExecutionStatus(
                             executionId, ToolExecutionStatus.EXECUTING, ToolExecutionStatus.FAILED,
                             result, result.errorMessage(), null, true
                     );
+                    if (!transitioned) {
+                        log.warn("Execution status ownership lost before FAILED commit: executionId={}", executionId);
+                    }
                 }
                 return result;
             } catch (RuntimeException ex) {
                 // External side effect may have occurred before exception/timeout -> mark UNKNOWN
                 String err = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
                 String note = "外部调用异常中断，结果未知，已标记 UNKNOWN 等待对账后决定是否重试";
-                repository.transitionToolExecutionStatus(
+                boolean transitioned = repository.transitionToolExecutionStatus(
                         executionId, ToolExecutionStatus.EXECUTING, ToolExecutionStatus.UNKNOWN,
                         null, err, note, true
                 );
+                if (!transitioned) {
+                    log.warn("Execution status already changed before UNKNOWN transition: executionId={}", executionId);
+                }
                 log.error("Tool execution transitioned to UNKNOWN: executionId={}, tool={}, err={}",
                         executionId, approval.toolName(), err);
                 return ToolExecutionResult.fail(callId, approval.toolName(),
@@ -285,8 +324,14 @@ public class DurableWriteToolExecutor {
         return dedupResult;
     }
 
-    private Thread startLockWatchdog(String lockKey, String ownerToken, AtomicBoolean running) {
-        long renewIntervalMs = Math.max(1000L, WRITE_LOCK_TTL.toMillis() / 3);
+    private Thread startLockWatchdog(
+            String lockKey,
+            String ownerToken,
+            AtomicBoolean running,
+            AtomicBoolean ownershipLost,
+            AtomicReference<String> activeExecutionId
+    ) {
+        long renewIntervalMs = Math.max(100L, writeLockTtl.toMillis() / 3);
         return Thread.ofVirtual().start(() -> {
             while (running.get()) {
                 try {
@@ -298,10 +343,20 @@ public class DurableWriteToolExecutor {
                     return;
                 }
                 try {
-                    boolean renewed = lockService.renewLock(lockKey, ownerToken, WRITE_LOCK_TTL);
+                    boolean renewed = lockService.renewLock(lockKey, ownerToken, writeLockTtl);
                     if (!renewed) {
-                        log.warn("Lock watchdog lost ownership for lockKey={}", lockKey);
+                        ownershipLost.set(true);
+                        log.warn("Lock watchdog lost Redis lock ownership for lockKey={}", lockKey);
                         return;
+                    }
+                    String execId = activeExecutionId.get();
+                    if (execId != null) {
+                        boolean touched = repository.touchToolExecutionHeartbeat(execId);
+                        if (!touched) {
+                            ownershipLost.set(true);
+                            log.warn("Lock watchdog detected DB execution ownership lost for executionId={}", execId);
+                            return;
+                        }
                     }
                 } catch (Exception ex) {
                     log.warn("Lock watchdog renewal failed for lockKey={}: {}", lockKey, ex.getMessage());

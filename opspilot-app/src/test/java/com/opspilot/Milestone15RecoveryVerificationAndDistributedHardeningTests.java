@@ -83,9 +83,9 @@ class Milestone15RecoveryVerificationAndDistributedHardeningTests {
         GraphState done = waitFor(runId, Set.of(RunStatus.COMPLETED, RunStatus.FAILED));
         assertThat(done).isNotNull();
         assertThat(done.getStatus()).isEqualTo(RunStatus.COMPLETED);
-        assertThat(done.getRecoveryStatus()).isEqualTo("RECOVERED");
+        assertThat(done.getRecoveryStatus()).isEqualTo("SIMULATED");
         assertThat(done.getToolObservations().stream().anyMatch(o -> "verify_recovery".equals(o.toolName()))).isTrue();
-        assertThat(done.getFinalReport()).contains("RECOVERED");
+        assertThat(done.getFinalReport()).contains("SIMULATED");
     }
 
     @Test

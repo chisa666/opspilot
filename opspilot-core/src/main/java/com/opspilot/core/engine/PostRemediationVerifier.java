@@ -16,6 +16,8 @@ import java.util.Map;
 @Component
 public class PostRemediationVerifier {
 
+    public static final String STATUS_SIMULATED = "SIMULATED";
+    public static final String STATUS_MITIGATED = "MITIGATED";
     public static final String STATUS_RECOVERED = "RECOVERED";
     public static final String STATUS_NOT_RECOVERED = "NOT_RECOVERED";
     public static final String STATUS_MANUAL_CONFIRM = "MANUAL_CONFIRM_REQUIRED";
@@ -68,11 +70,11 @@ public class PostRemediationVerifier {
             Map<String, Object> evidence = new LinkedHashMap<>();
             evidence.put("mode", mode);
             evidence.put("tool", toolName);
-            evidence.put("verified", true);
-            evidence.put("afterStatus", "HEALTHY");
+            evidence.put("verified", false);
+            evidence.put("simulated", true);
             return new VerificationOutcome(
-                    STATUS_RECOVERED,
-                    "恢复探测通过（" + mode + " 模式）：" + toolName + " 处置后状态健康",
+                    STATUS_SIMULATED,
+                    "模拟执行完成（" + mode + " 模式，未执行真实恢复探测）：" + toolName,
                     evidence,
                     Math.max(1L, System.currentTimeMillis() - t0)
             );
@@ -110,13 +112,25 @@ public class PostRemediationVerifier {
     }
 
     private VerificationOutcome fromLiveProbe(String toolName, String label, Map<String, Object> probe, long t0) {
+        String probeStatus = String.valueOf(probe.getOrDefault("status", ""));
         boolean recovered = Boolean.TRUE.equals(probe.get("recovered"));
         Map<String, Object> evidence = new LinkedHashMap<>(probe);
         evidence.put("mode", "live");
         evidence.put("tool", toolName);
         evidence.put("verified", recovered);
-        String status = recovered ? STATUS_RECOVERED : STATUS_NOT_RECOVERED;
-        String summary = label + (recovered ? "：已确认恢复" : "：尚未恢复，请人工介入");
+
+        String status;
+        String summary;
+        if (STATUS_MITIGATED.equalsIgnoreCase(probeStatus)) {
+            status = STATUS_MITIGATED;
+            summary = label + "：已止损缓解（熔断/保护生效，待业务恢复探测）";
+        } else if (recovered) {
+            status = STATUS_RECOVERED;
+            summary = label + "：已确认恢复";
+        } else {
+            status = STATUS_NOT_RECOVERED;
+            summary = label + "：尚未恢复，请人工介入";
+        }
         return new VerificationOutcome(status, summary, evidence, System.currentTimeMillis() - t0);
     }
 }

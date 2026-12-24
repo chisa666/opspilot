@@ -524,8 +524,11 @@ public class OpsPilotController {
     }
 
     @PostMapping("/eval/retrieval")
-    public RetrievalAblationReport runRetrievalAblation(@RequestParam(value = "topK", defaultValue = "8") int topK) {
-        return evalRunner.runRetrievalAblation(topK);
+    public RetrievalAblationReport runRetrievalAblation(
+            @RequestParam(value = "topK", defaultValue = "8") int topK,
+            @RequestParam(value = "symptomOnly", defaultValue = "false") boolean symptomOnly
+    ) {
+        return evalRunner.runRetrievalAblation(topK, symptomOnly);
     }
 
     @PostMapping("/eval/reliability")

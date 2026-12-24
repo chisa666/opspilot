@@ -389,13 +389,15 @@ public class AgentOrchestrator {
             ));
 
             if (approved) {
-                RunOptions opts = runOptionsMap.getOrDefault(runId, RunOptions.defaults(null));
+                boolean dryRun = resolveDryRunWrites(state);
                 PostRemediationVerifier.VerificationOutcome outcome =
-                        postRemediationVerifier.verify(approval, result, opts.dryRunWrites());
+                        postRemediationVerifier.verify(approval, result, dryRun);
                 state.setRecoveryStatus(outcome.status());
                 state.setRecoveryEvidence(outcome.evidence());
 
-                boolean verifyOk = PostRemediationVerifier.STATUS_RECOVERED.equals(outcome.status());
+                boolean verifyOk = PostRemediationVerifier.STATUS_RECOVERED.equals(outcome.status())
+                        || PostRemediationVerifier.STATUS_MITIGATED.equals(outcome.status())
+                        || PostRemediationVerifier.STATUS_SIMULATED.equals(outcome.status());
                 ToolExecutionResult verifyObs = new ToolExecutionResult(
                         "call-verify-" + state.getStepCount(),
                         "verify_recovery",
@@ -428,8 +430,28 @@ public class AgentOrchestrator {
     }
 
     private ToolExecutionResult executeProtectedWrite(String callId, ApprovalRequest approval) {
-        RunOptions opts = runOptionsMap.getOrDefault(approval.runId(), RunOptions.defaults(null));
-        return durableWriteToolExecutor.executeProtectedWrite(callId, approval, opts.dryRunWrites());
+        GraphState state = rehydrateRunState(approval.runId()).orElse(null);
+        boolean dryRun = resolveDryRunWrites(state);
+        return durableWriteToolExecutor.executeProtectedWrite(callId, approval, dryRun);
+    }
+
+    /**
+     * Authoritative isolation resolver: trusts persisted GraphState.runConfig over volatile memory maps.
+     * Fails closed (dryRun=true) if runConfig is missing on recovery to prevent accidental real writes.
+     */
+    boolean resolveDryRunWrites(GraphState state) {
+        if (state != null && state.getRunConfig() != null && state.getRunConfig().containsKey("dryRunWrites")) {
+            return Boolean.TRUE.equals(state.getRunConfig().get("dryRunWrites"));
+        }
+        if (state != null) {
+            RunOptions opts = runOptionsMap.get(state.getRunId());
+            if (opts != null) {
+                return opts.dryRunWrites();
+            }
+        }
+        log.warn("Missing persisted runConfig.dryRunWrites for runId={}; failing closed (dryRun=true)",
+                state == null ? "null" : state.getRunId());
+        return true;
     }
 
     private void continueLoop(GraphState state) {
@@ -642,6 +664,7 @@ public class AgentOrchestrator {
     private Optional<GraphState> rehydrateRunState(String runId) {
         GraphState cached = runs.get(runId);
         if (cached != null) {
+            restoreOptionsFromRunConfig(cached);
             return Optional.of(cached);
         }
         Optional<GraphState> fromDb = runStateRepository.findRunById(runId);
@@ -653,18 +676,24 @@ public class AgentOrchestrator {
                 seen.add(obs.toolName() + ":rehydrated-" + obs.callId());
             }
             runSeenCalls.put(runId, seen);
-            if (!runOptionsMap.containsKey(runId) && state.getRunConfig() != null && !state.getRunConfig().isEmpty()) {
-                Map<String, Object> cfg = state.getRunConfig();
-                int topK = cfg.get("topK") instanceof Number num ? num.intValue() : DEFAULT_TOP_K_TOOLS;
-                boolean disableRecall = Boolean.TRUE.equals(cfg.get("disableMemoryRecall"));
-                boolean disableWrite = Boolean.TRUE.equals(cfg.get("disableMemoryWrite"));
-                boolean dryRunWrites = Boolean.TRUE.equals(cfg.get("dryRunWrites"));
-                runOptionsMap.put(runId, new RunOptions(topK, disableRecall, disableWrite, dryRunWrites, null));
-            }
+            restoreOptionsFromRunConfig(state);
             log.info("Rehydrated GraphState from DB checkpoint for runId={}, status={}, step={}",
                     runId, state.getStatus(), state.getStepCount());
         });
         return fromDb;
+    }
+
+    private void restoreOptionsFromRunConfig(GraphState state) {
+        String runId = state.getRunId();
+        if (!runOptionsMap.containsKey(runId) && state.getRunConfig() != null && !state.getRunConfig().isEmpty()) {
+            Map<String, Object> cfg = state.getRunConfig();
+            int topK = cfg.get("topK") instanceof Number num ? num.intValue() : DEFAULT_TOP_K_TOOLS;
+            boolean disableRecall = Boolean.TRUE.equals(cfg.get("disableMemoryRecall"));
+            boolean disableWrite = Boolean.TRUE.equals(cfg.get("disableMemoryWrite"));
+            // Fail closed if dryRunWrites key is missing in runConfig
+            boolean dryRunWrites = !cfg.containsKey("dryRunWrites") || Boolean.TRUE.equals(cfg.get("dryRunWrites"));
+            runOptionsMap.put(runId, new RunOptions(topK, disableRecall, disableWrite, dryRunWrites, null));
+        }
     }
 
     private List<ToolDescriptor> rebuildRoutedTools(GraphState state) {

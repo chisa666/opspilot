@@ -100,5 +100,7 @@ public interface RunStateRepository {
 
     int markStaleExecutingAsUnknown(Instant staleBefore);
 
+    boolean touchToolExecutionHeartbeat(String executionId);
+
     String backendMode();
 }

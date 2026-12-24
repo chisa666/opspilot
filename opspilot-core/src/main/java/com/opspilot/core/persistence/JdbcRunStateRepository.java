@@ -629,6 +629,19 @@ public class JdbcRunStateRepository implements RunStateRepository {
     }
 
     @Override
+    public boolean touchToolExecutionHeartbeat(String executionId) {
+        int updated = jdbcTemplate.update(
+                """
+                UPDATE tool_execution_records
+                SET updated_at = CURRENT_TIMESTAMP
+                WHERE execution_id = ? AND status = 'EXECUTING'
+                """,
+                executionId
+        );
+        return updated == 1;
+    }
+
+    @Override
     public String backendMode() {
         return postgres ? "postgresql" : "h2";
     }
