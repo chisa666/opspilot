@@ -21,6 +21,7 @@ import com.opspilot.core.guardrail.IdempotencyAndLockService;
 import com.opspilot.core.live.AlertmanagerWebhookPayload;
 import com.opspilot.core.live.ChaosLabService;
 import com.opspilot.core.live.OpsTargetProperties;
+import com.opspilot.core.live.ThreadPoolChaosTargetService;
 import com.opspilot.core.llm.DynamicByokLlmClient;
 import com.opspilot.core.llm.LlmClient;
 import com.opspilot.core.llm.LlmOverride;
@@ -89,6 +90,7 @@ public class OpsPilotController {
     private final DynamicByokLlmClient byokLlmClient;
     private final SandboxExecutor sandboxExecutor;
     private final ChaosLabService chaosLabService;
+    private final ThreadPoolChaosTargetService threadPoolTarget;
     private final OpsTargetProperties targetProperties;
     private final String telemetryMode;
     private final boolean publicDemo;
@@ -111,6 +113,7 @@ public class OpsPilotController {
             DynamicByokLlmClient byokLlmClient,
             SandboxExecutor sandboxExecutor,
             ChaosLabService chaosLabService,
+            ThreadPoolChaosTargetService threadPoolTarget,
             OpsTargetProperties targetProperties,
             @Value("${opspilot.telemetry.mode:simulated}") String telemetryMode,
             @Value("${opspilot.public-demo:false}") boolean publicDemo
@@ -132,6 +135,7 @@ public class OpsPilotController {
         this.byokLlmClient = byokLlmClient;
         this.sandboxExecutor = sandboxExecutor;
         this.chaosLabService = chaosLabService;
+        this.threadPoolTarget = threadPoolTarget;
         this.targetProperties = targetProperties;
         this.telemetryMode = telemetryMode;
         this.publicDemo = publicDemo;
@@ -543,6 +547,36 @@ public class OpsPilotController {
             }
         }
         return ResponseEntity.ok(chaosLabService.injectRedisBigKeys(count, sizeKb));
+    }
+
+    @PostMapping("/chaos/thread-pool-exhaustion")
+    public ResponseEntity<Map<String, Object>> injectThreadPoolExhaustion(@RequestBody(required = false) Map<String, Object> body) {
+        if (publicDemo) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("injected", false, "reason", "公网演示模式已禁用故障注入"));
+        }
+        int taskCount = 28;
+        int holdSeconds = 30;
+        if (body != null) {
+            if (body.get("taskCount") != null) {
+                try { taskCount = Integer.parseInt(String.valueOf(body.get("taskCount"))); } catch (NumberFormatException ignored) {}
+            }
+            if (body.get("holdSeconds") != null) {
+                try { holdSeconds = Integer.parseInt(String.valueOf(body.get("holdSeconds"))); } catch (NumberFormatException ignored) {}
+            }
+        }
+        return ResponseEntity.ok(chaosLabService.injectThreadPoolExhaustion(taskCount, holdSeconds));
+    }
+
+    @GetMapping("/chaos/thread-pool/status")
+    public Map<String, Object> threadPoolStatus() {
+        return threadPoolTarget.snapshot();
+    }
+
+    @PostMapping("/chaos/verify-recovery")
+    public Map<String, Object> verifyChaosRecovery(@RequestBody Map<String, Object> body) {
+        String target = body == null ? "" : String.valueOf(body.getOrDefault("target", ""));
+        return chaosLabService.verifyRecovery(target, body);
     }
 
     public record StartRunRequest(String incidentId, String alertMessage, LlmRoutingConfig llmRouting) {

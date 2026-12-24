@@ -13,7 +13,7 @@ import java.util.List;
 public class OpsTargetProperties {
     private String gitRepoPath = "f:/Project/opspilot";
     private List<String> monitoredContainers = List.of("postgres", "redis");
-    private List<String> serviceCatalog = List.of("postgres", "redis", "opspilot-jvm", "docker-host");
+    private List<String> serviceCatalog = List.of("postgres", "redis", "opspilot-jvm", "order-worker", "docker-host");
 
     public String getGitRepoPath() {
         return gitRepoPath;

@@ -2,6 +2,7 @@ package com.opspilot.core.guardrail;
 
 import com.opspilot.common.model.ToolExecutionRecord;
 import com.opspilot.common.model.ToolExecutionResult;
+import com.opspilot.core.live.ThreadPoolChaosTargetService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -23,15 +24,18 @@ public class ToolExecutionReconciler {
 
     private final ObjectProvider<JdbcTemplate> jdbcTemplateProvider;
     private final ObjectProvider<StringRedisTemplate> redisTemplateProvider;
+    private final ObjectProvider<ThreadPoolChaosTargetService> threadPoolTargetProvider;
     private final String telemetryMode;
 
     public ToolExecutionReconciler(
             ObjectProvider<JdbcTemplate> jdbcTemplateProvider,
             ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectProvider<ThreadPoolChaosTargetService> threadPoolTargetProvider,
             @Value("${opspilot.telemetry.mode:simulated}") String telemetryMode
     ) {
         this.jdbcTemplateProvider = jdbcTemplateProvider;
         this.redisTemplateProvider = redisTemplateProvider;
+        this.threadPoolTargetProvider = threadPoolTargetProvider;
         this.telemetryMode = telemetryMode;
     }
 
@@ -59,6 +63,9 @@ public class ToolExecutionReconciler {
         }
         if ("evict_cache_key".equals(toolName)) {
             return reconcileEvictCacheKey(record, args);
+        }
+        if ("toggle_circuit_breaker".equals(toolName)) {
+            return reconcileCircuitBreaker(record, args);
         }
 
         return new ReconciliationOutcome(
@@ -130,5 +137,27 @@ public class ToolExecutionReconciler {
         } catch (Exception ex) {
             return new ReconciliationOutcome(false, null, "Redis 对账查询异常: " + ex.getMessage());
         }
+    }
+
+    private ReconciliationOutcome reconcileCircuitBreaker(ToolExecutionRecord record, Map<String, Object> args) {
+        ThreadPoolChaosTargetService target = threadPoolTargetProvider.getIfAvailable();
+        if (target == null) {
+            return new ReconciliationOutcome(false, null, "ThreadPoolChaosTargetService 不可用，无法对账熔断状态");
+        }
+        String desiredState = String.valueOf(args.getOrDefault("state", "OPEN")).trim().toUpperCase();
+        boolean desiredOpen = "OPEN".equals(desiredState);
+        boolean actualOpen = target.isCircuitBreakerOpen();
+        if (actualOpen == desiredOpen) {
+            String summary = "对账确认 order-worker 熔断开关已处于目标状态=" + desiredState + "，跳过重复执行";
+            ToolExecutionResult result = ToolExecutionResult.ok(
+                    record.executionId(),
+                    record.toolName(),
+                    summary,
+                    Map.of("reconciled", true, "circuitState", desiredState, "source", "java:reconcile"),
+                    0L
+            );
+            return new ReconciliationOutcome(true, result, summary);
+        }
+        return new ReconciliationOutcome(false, null, "熔断状态不一致（期望=" + desiredState + "，实际=" + (actualOpen ? "OPEN" : "CLOSED") + "），请人工确认");
     }
 }

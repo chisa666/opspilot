@@ -64,19 +64,22 @@ public class LiveOpsToolRegistrar {
     private final JdbcTemplate jdbcTemplate;
     private final ObjectProvider<StringRedisTemplate> redisTemplateProvider;
     private final OpsTargetProperties targetProperties;
+    private final ThreadPoolChaosTargetService threadPoolTarget;
 
     public LiveOpsToolRegistrar(
             OpsToolRegistry toolRegistry,
             DataSource dataSource,
             JdbcTemplate jdbcTemplate,
             ObjectProvider<StringRedisTemplate> redisTemplateProvider,
-            OpsTargetProperties targetProperties
+            OpsTargetProperties targetProperties,
+            ThreadPoolChaosTargetService threadPoolTarget
     ) {
         this.toolRegistry = toolRegistry;
         this.dataSource = dataSource;
         this.jdbcTemplate = jdbcTemplate;
         this.redisTemplateProvider = redisTemplateProvider;
         this.targetProperties = targetProperties;
+        this.threadPoolTarget = threadPoolTarget;
     }
 
     @PostConstruct
@@ -346,6 +349,11 @@ public class LiveOpsToolRegistrar {
             data.put("jvmHeapMaxMb", heapMaxMb);
             data.put("jvmHeapUsedPct", Math.round((heapUsedMb * 1000.0) / heapMaxMb) / 10.0);
             data.put("jvmLiveThreads", thr.getThreadCount());
+            Map<String, Object> workerSnap = threadPoolTarget.snapshot();
+            data.put("workerPoolActive", workerSnap.get("activeCount"));
+            data.put("workerPoolQueueSize", workerSnap.get("queueSize"));
+            data.put("workerPoolRejected", workerSnap.get("rejectedCount"));
+            data.put("workerPoolSaturated", workerSnap.get("saturated"));
             try {
                 Integer activeSql = jdbcTemplate.queryForObject(
                         "SELECT COUNT(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active'",
@@ -356,7 +364,10 @@ public class LiveOpsToolRegistrar {
             }
             return ToolExecutionResult.ok(id, "query_metrics",
                     "实时指标：JVM 堆 " + data.get("jvmHeapUsedPct") + "%，线程 " + thr.getThreadCount()
-                            + "，PG 活跃查询 " + data.getOrDefault("pgActiveQueries", "?"), data, ms(t0));
+                            + "，PG 活跃查询 " + data.getOrDefault("pgActiveQueries", "?")
+                            + "，业务线程池 " + workerSnap.get("activeCount") + "/" + workerSnap.get("maxPoolSize")
+                            + " (队列 " + workerSnap.get("queueSize") + "/" + workerSnap.get("queueCapacity") + ")",
+                    data, ms(t0));
         });
 
         override("query_jvm_gc_stats", (id, args) -> {
@@ -378,14 +389,36 @@ public class LiveOpsToolRegistrar {
             long t0 = System.currentTimeMillis();
             ThreadMXBean thr = ManagementFactory.getThreadMXBean();
             long[] deadlocked = thr.findDeadlockedThreads();
+            Map<String, Object> worker = threadPoolTarget.snapshot();
+            boolean saturated = Boolean.TRUE.equals(worker.get("saturated"));
+            String summary = saturated
+                    ? "告警：order-worker 业务线程池已饱和！活跃=" + worker.get("activeCount") + "/" + worker.get("maxPoolSize")
+                            + "，队列积压=" + worker.get("queueSize") + "/" + worker.get("queueCapacity")
+                            + "，累计拒绝=" + worker.get("rejectedCount")
+                    : "JVM 线程=" + thr.getThreadCount() + "，峰值=" + thr.getPeakThreadCount()
+                            + "，死锁=" + (deadlocked == null ? 0 : deadlocked.length)
+                            + "；order-worker=" + worker.get("activeCount") + "/" + worker.get("maxPoolSize")
+                            + " (队列 " + worker.get("queueSize") + ")";
             return ToolExecutionResult.ok(id, "query_thread_pool_stats",
-                    "JVM 线程=" + thr.getThreadCount() + "，峰值=" + thr.getPeakThreadCount()
-                            + "，死锁=" + (deadlocked == null ? 0 : deadlocked.length),
-                    Map.of("source", "jvm:ThreadMXBean",
+                    summary,
+                    Map.of("source", "jvm:ThreadMXBean+ThreadPoolExecutor",
                             "threadCount", thr.getThreadCount(),
                             "peakThreadCount", thr.getPeakThreadCount(),
                             "daemonThreadCount", thr.getDaemonThreadCount(),
-                            "deadlockedCount", deadlocked == null ? 0 : deadlocked.length), ms(t0));
+                            "deadlockedCount", deadlocked == null ? 0 : deadlocked.length,
+                            "businessWorkerPool", worker), ms(t0));
+        });
+
+        override("toggle_circuit_breaker", (id, args) -> {
+            long t0 = System.currentTimeMillis();
+            String state = String.valueOf(args.getOrDefault("state", "OPEN")).trim().toUpperCase(Locale.ROOT);
+            Map<String, Object> res = threadPoolTarget.applyCircuitBreaker(state);
+            if (res.containsKey("error")) {
+                return ToolExecutionResult.fail(id, "toggle_circuit_breaker", String.valueOf(res.get("error")), ms(t0));
+            }
+            String summary = "已真实切换 order-worker 下游熔断开关为 " + res.get("circuitState")
+                    + "（取消/排空阻塞任务 " + res.get("cancelledTasks") + " 个）";
+            return ToolExecutionResult.ok(id, "toggle_circuit_breaker", summary, res, ms(t0));
         });
     }
 

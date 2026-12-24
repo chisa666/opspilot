@@ -299,6 +299,12 @@ public class HybridToolRouter {
                 || (!hasRedis && (lower.contains("超时") || lower.contains("timeout")))) {
             mustConsider.add("rollback_release");
         }
+        if (lower.contains("线程池") || lower.contains("thread pool") || lower.contains("rejected")
+                || lower.contains("队列积压") || lower.contains("order-worker")
+                || lower.contains("熔断") || lower.contains("circuit")) {
+            mustConsider.add("query_thread_pool_stats");
+            mustConsider.add("toggle_circuit_breaker");
+        }
 
         List<String> list = new ArrayList<>(chosenNames);
         for (String candidate : mustConsider) {

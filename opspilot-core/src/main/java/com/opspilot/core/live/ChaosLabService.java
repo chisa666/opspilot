@@ -12,8 +12,10 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -29,11 +31,17 @@ public class ChaosLabService {
 
     private final DataSource dataSource;
     private final ObjectProvider<StringRedisTemplate> redisTemplateProvider;
+    private final ThreadPoolChaosTargetService threadPoolTarget;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
-    public ChaosLabService(DataSource dataSource, ObjectProvider<StringRedisTemplate> redisTemplateProvider) {
+    public ChaosLabService(
+            DataSource dataSource,
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ThreadPoolChaosTargetService threadPoolTarget
+    ) {
         this.dataSource = dataSource;
         this.redisTemplateProvider = redisTemplateProvider;
+        this.threadPoolTarget = threadPoolTarget;
     }
 
     public Map<String, Object> injectPgSlowQuery(int requestedSeconds) {
@@ -115,5 +123,77 @@ public class ChaosLabService {
                 "ttlSeconds", 180,
                 "keys", createdKeys
         );
+    }
+
+    public Map<String, Object> injectThreadPoolExhaustion(int taskCount, int holdSeconds) {
+        return threadPoolTarget.injectSaturation(taskCount, holdSeconds);
+    }
+
+    public Map<String, Object> verifyRecovery(String target, Map<String, Object> params) {
+        String safeTarget = target == null ? "" : target.trim().toLowerCase();
+        Map<String, Object> safeParams = params == null ? Map.of() : params;
+        if ("thread-pool".equals(safeTarget)) {
+            return threadPoolTarget.verifyRecoveryProbe();
+        }
+        if ("pg-slow-query".equals(safeTarget)) {
+            return verifyPgSlowQueryRecovery(safeParams);
+        }
+        if ("redis-big-keys".equals(safeTarget)) {
+            return verifyRedisBigKeyRecovery(safeParams);
+        }
+        return Map.of("target", safeTarget, "recovered", false, "reason", "未知恢复目标，支持: pg-slow-query / redis-big-keys / thread-pool");
+    }
+
+    private Map<String, Object> verifyPgSlowQueryRecovery(Map<String, Object> params) {
+        try (Connection conn = dataSource.getConnection()) {
+            Object rawPid = params.get("pid");
+            int activeCount;
+            if (rawPid != null && !String.valueOf(rawPid).isBlank()) {
+                int pid = Integer.parseInt(String.valueOf(rawPid).trim());
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT COUNT(*) FROM pg_stat_activity WHERE pid = ? AND state = 'active'")) {
+                    ps.setInt(1, pid);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        rs.next();
+                        activeCount = rs.getInt(1);
+                    }
+                }
+                return Map.of("target", "pg-slow-query", "pid", pid,
+                        "activeSlowQueries", activeCount, "recovered", activeCount == 0);
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT COUNT(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%opspilot-chaos-slow-query%'");
+                 ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                activeCount = rs.getInt(1);
+            }
+            return Map.of("target", "pg-slow-query",
+                    "activeSlowQueries", activeCount, "recovered", activeCount == 0);
+        } catch (Exception ex) {
+            return Map.of("target", "pg-slow-query", "recovered", false, "error", ex.getMessage());
+        }
+    }
+
+    private Map<String, Object> verifyRedisBigKeyRecovery(Map<String, Object> params) {
+        StringRedisTemplate rt = redisTemplateProvider.getIfAvailable();
+        if (rt == null) {
+            return Map.of("target", "redis-big-keys", "recovered", false, "reason", "Redis 未启用");
+        }
+        String cacheKey = String.valueOf(params.getOrDefault("cacheKey", "demo:hotkey:sku_10086")).trim();
+        Boolean exists = rt.hasKey(cacheKey);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("target", "redis-big-keys");
+        result.put("cacheKey", cacheKey);
+        result.put("exists", Boolean.TRUE.equals(exists));
+        result.put("recovered", Boolean.FALSE.equals(exists));
+        try {
+            Properties mem = rt.execute((org.springframework.data.redis.connection.RedisConnection c) ->
+                    c.serverCommands().info("memory"));
+            if (mem != null) {
+                result.put("usedMemoryHuman", mem.getProperty("used_memory_human"));
+            }
+        } catch (Exception ignored) {
+        }
+        return result;
     }
 }

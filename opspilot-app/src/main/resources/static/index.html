@@ -963,6 +963,7 @@
             <div class="chaos-panel" id="chaosPanel">
               <button class="btn btn-outline" id="chaosPgBtn">注入 PG 120s 慢查询并告警</button>
               <button class="btn btn-outline" id="chaosRedisBtn">写入 Redis 测试热键并告警</button>
+              <button class="btn btn-outline" id="chaosThreadPoolBtn">注入 Java 线程池打满并告警</button>
               <span id="chaosHint" style="font-size:12px;color:var(--text-muted);width:100%;">仅本地 live 模式可用，公网演示自动禁用。</span>
             </div>
           </div>
@@ -1336,6 +1337,7 @@
         envPill.className = 'env-pill demo';
         document.getElementById('chaosPgBtn').disabled = true;
         document.getElementById('chaosRedisBtn').disabled = true;
+        document.getElementById('chaosThreadPoolBtn').disabled = true;
         document.getElementById('chaosHint').textContent = '当前为公网演示模式，已禁用故障注入。';
       } else {
         envPill.textContent = health.telemetryMode === 'live' ? 'LIVE' : 'LOCAL';
@@ -1770,6 +1772,17 @@
       }).then(r => r.json());
       if (!inj.injected) { alert(inj.reason || '注入失败'); return; }
       const msg = `Redis 新增 ${inj.keyCount} 个测试大键/热键（demo:hotkey / demo:bigkey），请调用 query_redis_hotkeys 和 query_redis_memory_stats 排查并给出建议。`;
+      await startRun(null, msg);
+    };
+
+    document.getElementById('chaosThreadPoolBtn').onclick = async () => {
+      const inj = await fetch('/api/chaos/thread-pool-exhaustion', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskCount: 28, holdSeconds: 45 })
+      }).then(r => r.json());
+      if (!inj.injected) { alert(inj.reason || '注入失败'); return; }
+      const snap = inj.snapshot || {};
+      const msg = `业务线程池 order-worker 饱和告警（活跃=${snap.activeCount}/${snap.maxPoolSize}，队列=${snap.queueSize}/${snap.queueCapacity}，本次拒绝=${inj.rejected}）。请调用 query_thread_pool_stats 核实，并提议调用 toggle_circuit_breaker(service="order-worker", downstream="risk-engine", state="OPEN") 快速止损。`;
       await startRun(null, msg);
     };
 
