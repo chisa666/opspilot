@@ -38,6 +38,7 @@ public class OutboxTaskWorker {
     private final String workerId;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final AtomicBoolean draining = new AtomicBoolean(false);
+    private volatile Instant lastSweepAt = Instant.EPOCH;
 
     public OutboxTaskWorker(
             RunStateRepository repository,
@@ -81,11 +82,23 @@ public class OutboxTaskWorker {
         }
         if (draining.compareAndSet(false, true)) {
             try {
+                if (lastSweepAt.plusSeconds(15).isBefore(Instant.now())) {
+                    lastSweepAt = Instant.now();
+                    sweepStaleExecutingOnce();
+                }
                 reconcileAndProcessOnce();
             } finally {
                 draining.set(false);
             }
         }
+    }
+
+    public int sweepStaleExecutingOnce() {
+        int marked = repository.markStaleExecutingAsUnknown(Instant.now().minusSeconds(leaseSeconds));
+        if (marked > 0) {
+            log.warn("Periodic sweeper marked {} stale EXECUTING tool records as UNKNOWN", marked);
+        }
+        return marked;
     }
 
     public void triggerImmediateDrain() {
@@ -115,16 +128,53 @@ public class OutboxTaskWorker {
                 continue;
             }
             processed++;
+            AtomicBoolean running = new AtomicBoolean(true);
+            AtomicBoolean leaseLost = new AtomicBoolean(false);
+            long renewIntervalMs = Math.max(1000L, (leaseSeconds * 1000L) / 3);
+            Thread heartbeat = Thread.ofVirtual().start(() -> {
+                while (running.get()) {
+                    try {
+                        Thread.sleep(renewIntervalMs);
+                    } catch (InterruptedException ignored) {
+                        return;
+                    }
+                    if (!running.get()) {
+                        return;
+                    }
+                    try {
+                        boolean renewed = repository.renewOutboxLease(
+                                task.taskId(), customWorkerId, Instant.now().plusSeconds(leaseSeconds)
+                        );
+                        if (!renewed) {
+                            leaseLost.set(true);
+                            log.warn("Outbox lease lost during execution: taskId={}, workerId={}",
+                                    task.taskId(), customWorkerId);
+                            return;
+                        }
+                    } catch (Exception ex) {
+                        log.warn("Outbox lease renewal failed: taskId={}, err={}", task.taskId(), ex.getMessage());
+                    }
+                }
+            });
             try {
                 if (ApprovalService.TASK_TYPE_APPROVAL_RESUME.equals(task.taskType())) {
                     orchestrator.executeApprovedOutboxTask(task);
                 }
-                repository.markOutboxCompleted(task.taskId(), customWorkerId);
+                if (!leaseLost.get()) {
+                    repository.markOutboxCompleted(task.taskId(), customWorkerId);
+                } else {
+                    log.warn("Skipping markOutboxCompleted because lease ownership was lost: taskId={}", task.taskId());
+                }
             } catch (Exception ex) {
                 String msg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
                 log.error("Outbox task execution failed: taskId={}, approvalId={}, err={}",
                         task.taskId(), task.approvalId(), msg);
-                repository.markOutboxRetryOrFailed(task.taskId(), customWorkerId, msg);
+                if (!leaseLost.get()) {
+                    repository.markOutboxRetryOrFailed(task.taskId(), customWorkerId, msg);
+                }
+            } finally {
+                running.set(false);
+                heartbeat.interrupt();
             }
         }
         return processed;

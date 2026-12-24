@@ -31,6 +31,8 @@ public class GraphState {
     private CheckpointRecord latestCheckpoint;
     private String finalReport;
     private String errorMessage;
+    private String recoveryStatus = "NOT_APPLICABLE";
+    private Map<String, Object> recoveryEvidence = new LinkedHashMap<>();
     private Instant createdAt = Instant.now();
     private Instant updatedAt = Instant.now();
 
@@ -243,6 +245,24 @@ public class GraphState {
 
     public void setErrorMessage(String errorMessage) {
         this.errorMessage = errorMessage;
+        this.updatedAt = Instant.now();
+    }
+
+    public String getRecoveryStatus() {
+        return recoveryStatus;
+    }
+
+    public void setRecoveryStatus(String recoveryStatus) {
+        this.recoveryStatus = recoveryStatus == null ? "NOT_APPLICABLE" : recoveryStatus;
+        this.updatedAt = Instant.now();
+    }
+
+    public Map<String, Object> getRecoveryEvidence() {
+        return Collections.unmodifiableMap(recoveryEvidence);
+    }
+
+    public void setRecoveryEvidence(Map<String, Object> recoveryEvidence) {
+        this.recoveryEvidence = recoveryEvidence == null ? new LinkedHashMap<>() : new LinkedHashMap<>(recoveryEvidence);
         this.updatedAt = Instant.now();
     }
 

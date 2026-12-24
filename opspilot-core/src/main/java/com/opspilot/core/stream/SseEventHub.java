@@ -9,6 +9,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -27,6 +29,7 @@ public class SseEventHub {
 
     private static final Logger log = LoggerFactory.getLogger(SseEventHub.class);
     private static final long SSE_TIMEOUT_MS = 10 * 60 * 1000L;
+    private static final int MAX_REPLAY_BUFFER_SIZE = 500;
 
     private final EventStreamStore streamStore;
     private final EventBroadcaster broadcaster;
@@ -68,6 +71,8 @@ public class SseEventHub {
         SubscriberEntry entry = new SubscriberEntry(emitter, new AtomicLong(initialSeq));
 
         CopyOnWriteArrayList<SubscriberEntry> subs = emitters.computeIfAbsent(runId, k -> new CopyOnWriteArrayList<>());
+        // Registered with replaying=true BEFORE readAfter so concurrent live events are buffered,
+        // never advancing lastSentSeq ahead of older replay history.
         subs.add(entry);
 
         Runnable cleanup = () -> removeEntry(runId, subs, entry);
@@ -75,13 +80,29 @@ public class SseEventHub {
         emitter.onTimeout(cleanup);
         emitter.onError(e -> cleanup.run());
 
-        // Replay any missed events strictly after lastEventId; per-entry lock prevents overlap duplicates with live Pub/Sub
         List<AgentEvent> missed = streamStore.readAfter(runId, lastEventId);
-        for (AgentEvent event : missed) {
-            if (!deliverToEntry(entry, event)) {
-                cleanup.run();
-                break;
+        boolean ok = true;
+        synchronized (entry) {
+            for (AgentEvent event : missed) {
+                if (!sendIfNewer(entry, event)) {
+                    ok = false;
+                    break;
+                }
             }
+            if (ok && !entry.pendingBuffer.isEmpty()) {
+                entry.pendingBuffer.sort(Comparator.comparingLong(AgentEvent::sequence));
+                for (AgentEvent buffered : entry.pendingBuffer) {
+                    if (!sendIfNewer(entry, buffered)) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            entry.pendingBuffer.clear();
+            entry.replaying = false;
+        }
+        if (!ok) {
+            cleanup.run();
         }
         return emitter;
     }
@@ -94,7 +115,7 @@ public class SseEventHub {
             for (SubscriberEntry entry : subs) {
                 try {
                     synchronized (entry) {
-                        entry.emitter().send(SseEmitter.event().comment("keepalive"));
+                        entry.emitter.send(SseEmitter.event().comment("keepalive"));
                     }
                 } catch (Exception ex) {
                     subs.remove(entry);
@@ -109,19 +130,29 @@ public class SseEventHub {
 
     private boolean deliverToEntry(SubscriberEntry entry, AgentEvent event) {
         synchronized (entry) {
-            if (event.sequence() <= entry.lastSentSeq().get()) {
-                return true; // Duplicate or out-of-order already sent -> skip silently
-            }
-            try {
-                entry.emitter().send(SseEmitter.event()
-                        .id(event.eventId())
-                        .name(event.type().name())
-                        .data(event));
-                entry.lastSentSeq().set(event.sequence());
+            if (entry.replaying) {
+                if (entry.pendingBuffer.size() < MAX_REPLAY_BUFFER_SIZE) {
+                    entry.pendingBuffer.add(event);
+                }
                 return true;
-            } catch (IOException | IllegalStateException ex) {
-                return false;
             }
+            return sendIfNewer(entry, event);
+        }
+    }
+
+    private boolean sendIfNewer(SubscriberEntry entry, AgentEvent event) {
+        if (event.sequence() <= entry.lastSentSeq.get()) {
+            return true; // Duplicate or out-of-order already sent -> skip silently
+        }
+        try {
+            entry.emitter.send(SseEmitter.event()
+                    .id(event.eventId())
+                    .name(event.type().name())
+                    .data(event));
+            entry.lastSentSeq.set(event.sequence());
+            return true;
+        } catch (IOException | IllegalStateException ex) {
+            return false;
         }
     }
 
@@ -156,6 +187,15 @@ public class SseEventHub {
         return broadcaster.mode();
     }
 
-    private record SubscriberEntry(SseEmitter emitter, AtomicLong lastSentSeq) {
+    private static final class SubscriberEntry {
+        final SseEmitter emitter;
+        final AtomicLong lastSentSeq;
+        boolean replaying = true;
+        final List<AgentEvent> pendingBuffer = new ArrayList<>();
+
+        SubscriberEntry(SseEmitter emitter, AtomicLong lastSentSeq) {
+            this.emitter = emitter;
+            this.lastSentSeq = lastSentSeq;
+        }
     }
 }

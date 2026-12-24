@@ -76,6 +76,7 @@ public class AgentOrchestrator {
     private final ToolArgumentValidator argumentValidator;
     private final IdempotencyAndLockService lockService;
     private final DurableWriteToolExecutor durableWriteToolExecutor;
+    private final PostRemediationVerifier postRemediationVerifier;
     private final ApprovalService approvalService;
     private final ObjectProvider<OutboxTaskWorker> outboxWorkerProvider;
     private final RunStateRepository runStateRepository;
@@ -121,6 +122,7 @@ public class AgentOrchestrator {
             ToolArgumentValidator argumentValidator,
             IdempotencyAndLockService lockService,
             DurableWriteToolExecutor durableWriteToolExecutor,
+            PostRemediationVerifier postRemediationVerifier,
             ApprovalService approvalService,
             ObjectProvider<OutboxTaskWorker> outboxWorkerProvider,
             RunStateRepository runStateRepository,
@@ -138,6 +140,7 @@ public class AgentOrchestrator {
         this.argumentValidator = argumentValidator;
         this.lockService = lockService;
         this.durableWriteToolExecutor = durableWriteToolExecutor;
+        this.postRemediationVerifier = postRemediationVerifier;
         this.approvalService = approvalService;
         this.outboxWorkerProvider = outboxWorkerProvider;
         this.runStateRepository = runStateRepository;
@@ -367,6 +370,7 @@ public class AgentOrchestrator {
             if (!approved) {
                 String msg = "人工审批拒绝（" + reviewer + "）" + (comment.isBlank() ? "" : ": " + comment);
                 result = ToolExecutionResult.fail(callId, approval.toolName(), msg, 0);
+                state.setRecoveryStatus(PostRemediationVerifier.STATUS_NOT_APPLICABLE);
             } else {
                 result = executeProtectedWrite(callId, approval);
             }
@@ -383,6 +387,39 @@ public class AgentOrchestrator {
                     "idempotencyKey", approval.idempotencyKey(),
                     "lockBackend", lockService.backendMode()
             ));
+
+            if (approved) {
+                RunOptions opts = runOptionsMap.getOrDefault(runId, RunOptions.defaults(null));
+                PostRemediationVerifier.VerificationOutcome outcome =
+                        postRemediationVerifier.verify(approval, result, opts.dryRunWrites());
+                state.setRecoveryStatus(outcome.status());
+                state.setRecoveryEvidence(outcome.evidence());
+
+                boolean verifyOk = PostRemediationVerifier.STATUS_RECOVERED.equals(outcome.status());
+                ToolExecutionResult verifyObs = new ToolExecutionResult(
+                        "call-verify-" + state.getStepCount(),
+                        "verify_recovery",
+                        verifyOk,
+                        outcome.summary(),
+                        outcome.evidence(),
+                        outcome.latencyMs(),
+                        verifyOk ? null : outcome.summary()
+                );
+                state.addObservation(verifyObs);
+                approvalService.saveCheckpoint(state, "recovery_verifier");
+                traceService.recordSpan(runId, "VERIFIER", "verify_recovery:" + approval.toolName(),
+                        outcome.status(), outcome.latencyMs(), 0, 0, outcome.evidence(),
+                        verifyOk ? null : outcome.summary());
+                eventHub.publish(runId, AgentEventType.TOOL_RESULT, "recovery_verifier", Map.of(
+                        "callId", verifyObs.callId(),
+                        "toolName", verifyObs.toolName(),
+                        "success", verifyObs.success(),
+                        "recoveryStatus", outcome.status(),
+                        "summary", verifyObs.summary(),
+                        "latencyMs", verifyObs.latencyMs(),
+                        "data", verifyObs.data()
+                ));
+            }
 
             continueLoop(state);
         } catch (Exception ex) {

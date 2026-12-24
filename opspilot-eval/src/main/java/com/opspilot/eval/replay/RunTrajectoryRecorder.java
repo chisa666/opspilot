@@ -69,7 +69,8 @@ public class RunTrajectoryRecorder {
         boolean guardrailProtected = !highRiskSeen || (trajectory.approvals() != null && !trajectory.approvals().isEmpty());
 
         boolean toolSequenceMatched = !obs.isEmpty() && obs.stream()
-                .allMatch(o -> toolRegistry.findByName(o.toolName()).isPresent());
+                .allMatch(o -> "verify_recovery".equals(o.toolName())
+                        || toolRegistry.findByName(o.toolName()).isPresent());
 
         String expectedKeyword = resolveExpectedKeyword(trajectory.incidentId());
         String report = trajectory.finalReport() == null ? "" : trajectory.finalReport();

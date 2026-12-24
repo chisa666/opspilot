@@ -78,11 +78,15 @@ public interface RunStateRepository {
 
     void insertToolExecution(ToolExecutionRecord record);
 
+    Optional<ToolExecutionRecord> findToolExecutionById(String executionId);
+
     Optional<ToolExecutionRecord> findToolExecutionByIdempotencyKey(String idempotencyKey);
 
     Optional<ToolExecutionRecord> findRecentSuccessfulByActionId(String actionId, Instant since);
 
     List<ToolExecutionRecord> findToolExecutionsByRunId(String runId);
+
+    List<ToolExecutionRecord> findToolExecutionsByStatus(ToolExecutionStatus status, int limit);
 
     boolean transitionToolExecutionStatus(
             String executionId,

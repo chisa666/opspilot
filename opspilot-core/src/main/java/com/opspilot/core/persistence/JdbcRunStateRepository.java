@@ -513,6 +513,16 @@ public class JdbcRunStateRepository implements RunStateRepository {
     }
 
     @Override
+    public Optional<ToolExecutionRecord> findToolExecutionById(String executionId) {
+        List<ToolExecutionRecord> list = jdbcTemplate.query(
+                "SELECT * FROM tool_execution_records WHERE execution_id = ?",
+                this::mapToolExecution,
+                executionId
+        );
+        return list.stream().findFirst();
+    }
+
+    @Override
     public Optional<ToolExecutionRecord> findToolExecutionByIdempotencyKey(String idempotencyKey) {
         List<ToolExecutionRecord> list = jdbcTemplate.query(
                 "SELECT * FROM tool_execution_records WHERE idempotency_key = ?",
@@ -544,6 +554,17 @@ public class JdbcRunStateRepository implements RunStateRepository {
                 "SELECT * FROM tool_execution_records WHERE run_id = ? ORDER BY started_at ASC",
                 this::mapToolExecution,
                 runId
+        );
+    }
+
+    @Override
+    public List<ToolExecutionRecord> findToolExecutionsByStatus(ToolExecutionStatus status, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 200));
+        return jdbcTemplate.query(
+                "SELECT * FROM tool_execution_records WHERE status = ? ORDER BY updated_at DESC LIMIT ?",
+                this::mapToolExecution,
+                status.name(),
+                safeLimit
         );
     }
 

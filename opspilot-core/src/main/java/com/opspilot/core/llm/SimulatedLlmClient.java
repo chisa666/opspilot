@@ -188,6 +188,11 @@ public class SimulatedLlmClient implements LlmClient {
                 if (remObs.isPresent() && remObs.get().success()) {
                     sb.append("- **已执行并验证**：`").append(plan.toolName()).append("` 参数=").append(plan.args()).append("\n");
                     sb.append("- 执行结果：").append(remObs.get().summary()).append("\n");
+                    sb.append("- **恢复探测状态**：`").append(state.getRecoveryStatus()).append("`\n");
+                    state.getToolObservations().stream()
+                            .filter(o -> "verify_recovery".equals(o.toolName()))
+                            .findFirst()
+                            .ifPresent(v -> sb.append("- 探测摘要：").append(v.summary()).append("\n"));
                 } else if (remObs.isPresent()) {
                     sb.append("- **未执行变更（人工审批拒绝）**：`").append(plan.toolName()).append("` —— ").append(remObs.get().summary()).append("\n");
                 }

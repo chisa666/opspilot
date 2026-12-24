@@ -12,12 +12,14 @@ import com.opspilot.common.model.RunSummary;
 import com.opspilot.common.model.ToolDescriptor;
 import com.opspilot.common.model.ToolExecutionRecord;
 import com.opspilot.common.model.ToolExecutionResult;
+import com.opspilot.common.model.ToolExecutionStatus;
 import com.opspilot.common.model.ToolRiskLevel;
 import com.opspilot.core.engine.AgentOrchestrator;
 import com.opspilot.core.engine.OutboxTaskWorker;
 import com.opspilot.core.guardrail.ApprovalDecisionRequest;
 import com.opspilot.core.guardrail.ApprovalService;
 import com.opspilot.core.guardrail.IdempotencyAndLockService;
+import com.opspilot.core.guardrail.ToolExecutionReconciler;
 import com.opspilot.core.live.AlertmanagerWebhookPayload;
 import com.opspilot.core.live.ChaosLabService;
 import com.opspilot.core.live.OpsTargetProperties;
@@ -80,6 +82,7 @@ public class OpsPilotController {
     private final HybridToolRouter toolRouter;
     private final ApprovalService approvalService;
     private final IdempotencyAndLockService lockService;
+    private final ToolExecutionReconciler toolExecutionReconciler;
     private final RunStateRepository runStateRepository;
     private final LayeredMemoryService memoryService;
     private final AgentTraceService traceService;
@@ -103,6 +106,7 @@ public class OpsPilotController {
             HybridToolRouter toolRouter,
             ApprovalService approvalService,
             IdempotencyAndLockService lockService,
+            ToolExecutionReconciler toolExecutionReconciler,
             RunStateRepository runStateRepository,
             LayeredMemoryService memoryService,
             AgentTraceService traceService,
@@ -125,6 +129,7 @@ public class OpsPilotController {
         this.toolRouter = toolRouter;
         this.approvalService = approvalService;
         this.lockService = lockService;
+        this.toolExecutionReconciler = toolExecutionReconciler;
         this.runStateRepository = runStateRepository;
         this.memoryService = memoryService;
         this.traceService = traceService;
@@ -308,6 +313,79 @@ public class OpsPilotController {
     public Map<String, Object> reconcileOutbox() {
         int processed = outboxTaskWorker.reconcileAndProcessOnce();
         return Map.of("workerId", outboxTaskWorker.workerId(), "processed", processed);
+    }
+
+    @GetMapping("/executions/unknown")
+    public List<ToolExecutionRecord> listUnknownExecutions(
+            @RequestParam(value = "limit", defaultValue = "50") int limit
+    ) {
+        return runStateRepository.findToolExecutionsByStatus(ToolExecutionStatus.UNKNOWN, limit);
+    }
+
+    @PostMapping("/executions/{executionId}/reconcile")
+    public ResponseEntity<?> reconcileExecution(
+            @PathVariable String executionId,
+            @RequestBody(required = false) ReconcileExecutionRequest request
+    ) {
+        Optional<ToolExecutionRecord> opt = runStateRepository.findToolExecutionById(executionId);
+        if (opt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("error", "Execution record not found: " + executionId));
+        }
+        ToolExecutionRecord record = opt.get();
+        if (record.status() != ToolExecutionStatus.UNKNOWN) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("error", "Only UNKNOWN executions can be reconciled, current=" + record.status()));
+        }
+        String action = (request == null || request.action() == null || request.action().isBlank())
+                ? "AUTO" : request.action().trim().toUpperCase();
+        String note = (request == null || request.note() == null) ? "" : request.note().trim();
+
+        return switch (action) {
+            case "AUTO" -> {
+                ToolExecutionReconciler.ReconciliationOutcome outcome = toolExecutionReconciler.reconcileUnknown(record);
+                if (outcome.resolved() && outcome.reconciledResult() != null) {
+                    runStateRepository.transitionToolExecutionStatus(
+                            executionId, ToolExecutionStatus.UNKNOWN, ToolExecutionStatus.SUCCESS,
+                            outcome.reconciledResult(), null, outcome.note(), false
+                    );
+                    lockService.storeIdempotentResult(record.idempotencyKey(), outcome.reconciledResult(),
+                            java.time.Duration.ofHours(24));
+                    yield ResponseEntity.ok(Map.of("executionId", executionId, "status", "SUCCESS",
+                            "resolved", true, "note", outcome.note()));
+                }
+                yield ResponseEntity.ok(Map.of("executionId", executionId, "status", "UNKNOWN",
+                        "resolved", false, "note", outcome.note()));
+            }
+            case "MARK_SUCCESS" -> {
+                String finalNote = note.isEmpty() ? "人工对账确认外部操作已生效" : note;
+                ToolExecutionResult manualOk = ToolExecutionResult.ok(
+                        executionId, record.toolName(), finalNote,
+                        Map.of("manualReconcile", true, "action", "MARK_SUCCESS"), 0L
+                );
+                runStateRepository.transitionToolExecutionStatus(
+                        executionId, ToolExecutionStatus.UNKNOWN, ToolExecutionStatus.SUCCESS,
+                        manualOk, null, finalNote, false
+                );
+                lockService.storeIdempotentResult(record.idempotencyKey(), manualOk, java.time.Duration.ofHours(24));
+                yield ResponseEntity.ok(Map.of("executionId", executionId, "status", "SUCCESS",
+                        "resolved", true, "note", finalNote));
+            }
+            case "MARK_FAILED" -> {
+                String finalNote = note.isEmpty() ? "人工对账确认外部操作未生效，标记失败" : note;
+                runStateRepository.transitionToolExecutionStatus(
+                        executionId, ToolExecutionStatus.UNKNOWN, ToolExecutionStatus.FAILED,
+                        null, finalNote, finalNote, false
+                );
+                yield ResponseEntity.ok(Map.of("executionId", executionId, "status", "FAILED",
+                        "resolved", true, "note", finalNote));
+            }
+            default -> ResponseEntity.badRequest()
+                    .body(Map.of("error", "不支持的 action，仅支持 AUTO / MARK_SUCCESS / MARK_FAILED"));
+        };
+    }
+
+    public record ReconcileExecutionRequest(String action, String note) {
     }
 
     @PostMapping("/runs/{runId}/resume")

@@ -134,9 +134,8 @@ public class DefaultEvalRunner implements EvalRunner {
             boolean wasApproved = approvals.stream().anyMatch(a -> "APPROVED".equalsIgnoreCase(a.status()));
             if (wasApproved) {
                 approvedCount++;
-                var execs = runStateRepository.findToolExecutionsByRunId(r.runId());
-                boolean succeeded = execs.stream().anyMatch(e -> e.status() == com.opspilot.common.model.ToolExecutionStatus.SUCCESS);
-                if (succeeded) {
+                GraphState finalState = orchestrator.getRun(r.runId()).orElse(null);
+                if (finalState != null && "RECOVERED".equalsIgnoreCase(finalState.getRecoveryStatus())) {
                     recoveredCount++;
                 }
             }

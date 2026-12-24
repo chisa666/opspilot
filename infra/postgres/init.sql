@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS graph_checkpoints (
     step_number     INT NOT NULL,
     node_name       VARCHAR(128) NOT NULL,
     state_json      JSONB NOT NULL,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_checkpoints_run_version UNIQUE (run_id, version)
 );
 
 CREATE INDEX IF NOT EXISTS idx_checkpoints_run_step

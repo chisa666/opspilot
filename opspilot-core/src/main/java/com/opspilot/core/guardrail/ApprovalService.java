@@ -8,6 +8,7 @@ import com.opspilot.common.model.OutboxTask;
 import com.opspilot.common.model.RunStatus;
 import com.opspilot.common.model.ToolRiskLevel;
 import com.opspilot.core.persistence.RunStateRepository;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,33 +47,54 @@ public class ApprovalService {
     public CheckpointRecord saveCheckpoint(GraphState state, String nodeName) {
         repository.upsertRun(state);
         String cpId = "cp-" + UUID.randomUUID().toString().substring(0, 8);
-        int nextVersion = repository.nextCheckpointVersion(state.getRunId());
-        Map<String, Object> snapshot = new LinkedHashMap<>();
-        snapshot.put("runId", state.getRunId());
-        snapshot.put("version", nextVersion);
-        snapshot.put("incidentId", state.getIncidentId());
-        snapshot.put("serviceName", state.getServiceName());
-        snapshot.put("stepCount", state.getStepCount());
-        snapshot.put("totalTokens", state.getTotalTokens());
-        snapshot.put("status", state.getStatus().name());
-        snapshot.put("observationCount", state.getToolObservations().size());
-        // Persist full GraphState snapshot for lossless restart rehydration (avoid self-cycle)
-        CheckpointRecord previousCp = state.getLatestCheckpoint();
-        state.setLatestCheckpoint(null);
-        try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> fullStateMap = objectMapper.convertValue(state, Map.class);
+        int maxAttempts = 12;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            int nextVersion = repository.nextCheckpointVersion(state.getRunId());
+            Map<String, Object> snapshot = new LinkedHashMap<>();
+            Map<String, Object> fullStateMap;
+            synchronized (state) {
+                snapshot.put("runId", state.getRunId());
+                snapshot.put("version", nextVersion);
+                snapshot.put("incidentId", state.getIncidentId());
+                snapshot.put("serviceName", state.getServiceName());
+                snapshot.put("stepCount", state.getStepCount());
+                snapshot.put("totalTokens", state.getTotalTokens());
+                snapshot.put("status", state.getStatus().name());
+                snapshot.put("observationCount", state.getToolObservations().size());
+                // Persist full GraphState snapshot for lossless restart rehydration (avoid self-cycle)
+                CheckpointRecord previousCp = state.getLatestCheckpoint();
+                state.setLatestCheckpoint(null);
+                try {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> converted = objectMapper.convertValue(state, Map.class);
+                    fullStateMap = converted;
+                } finally {
+                    state.setLatestCheckpoint(previousCp);
+                }
+            }
             snapshot.put("graphState", fullStateMap);
-        } finally {
-            state.setLatestCheckpoint(previousCp);
-        }
 
-        CheckpointRecord cp = new CheckpointRecord(
-                cpId, state.getRunId(), nextVersion, state.getStepCount(), nodeName, snapshot, Instant.now()
-        );
-        repository.saveCheckpoint(cp);
-        state.setLatestCheckpoint(cp);
-        return cp;
+            CheckpointRecord cp = new CheckpointRecord(
+                    cpId, state.getRunId(), nextVersion, state.getStepCount(), nodeName, snapshot, Instant.now()
+            );
+            try {
+                repository.saveCheckpoint(cp);
+                state.setLatestCheckpoint(cp);
+                return cp;
+            } catch (DataIntegrityViolationException ex) {
+                if (attempt == maxAttempts) {
+                    throw ex;
+                }
+                try {
+                    long jitter = java.util.concurrent.ThreadLocalRandom.current().nextLong(5L, 25L);
+                    Thread.sleep(jitter + 5L * attempt);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw ex;
+                }
+            }
+        }
+        throw new IllegalStateException("Failed to allocate unique checkpoint version for runId=" + state.getRunId());
     }
 
     public ApprovalRequest createApproval(
