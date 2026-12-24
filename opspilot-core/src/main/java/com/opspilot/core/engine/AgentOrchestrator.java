@@ -37,10 +37,13 @@ import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -408,8 +411,7 @@ public class AgentOrchestrator {
             if (response.finalAnswer()) {
                 state.setFinalReport(response.content());
                 state.setStatus(RunStatus.COMPLETED);
-                RunOptions doneOpts = runOptionsMap.remove(runId);
-                runLlmRoutings.remove(runId);
+                RunOptions doneOpts = clearTransientRunMaps(runId);
                 approvalService.saveCheckpoint(state, "end");
                 traceService.updateTraceTotals(state);
                 if (doneOpts == null || !doneOpts.disableMemoryWrite()) {
@@ -637,8 +639,7 @@ public class AgentOrchestrator {
 
     private void failRun(GraphState state, Exception ex) {
         log.error("Agent run failed: runId={}", state.getRunId(), ex);
-        runLlmRoutings.remove(state.getRunId());
-        runOptionsMap.remove(state.getRunId());
+        clearTransientRunMaps(state.getRunId());
         state.setStatus(RunStatus.FAILED);
         state.setErrorMessage(ex.getMessage());
         try {
@@ -666,6 +667,54 @@ public class AgentOrchestrator {
         return runStateRepository.findCheckpointsByRunId(runId);
     }
 
+    private RunOptions clearTransientRunMaps(String runId) {
+        runRoutedTools.remove(runId);
+        runSeenCalls.remove(runId);
+        runLlmRoutings.remove(runId);
+        return runOptionsMap.remove(runId);
+    }
+
+    /**
+     * Periodically evicts finished runs from in-memory cache so long-running deployments stay bounded.
+     * Evicted runs transparently rehydrate from DB checkpoints on demand.
+     */
+    @Scheduled(fixedDelay = 60000)
+    public void evictCompletedRuns() {
+        Instant cutoff = Instant.now().minus(Duration.ofMinutes(10));
+        int evicted = 0;
+        for (Map.Entry<String, GraphState> entry : new ArrayList<>(runs.entrySet())) {
+            GraphState st = entry.getValue();
+            boolean finished = st.getStatus() == RunStatus.COMPLETED
+                    || st.getStatus() == RunStatus.FAILED
+                    || st.getStatus() == RunStatus.CANCELLED;
+            if (finished && st.getUpdatedAt() != null && st.getUpdatedAt().isBefore(cutoff)) {
+                evictInMemoryCache(entry.getKey());
+                evicted++;
+            }
+        }
+        if (runs.size() > 200) {
+            List<Map.Entry<String, GraphState>> candidates = runs.entrySet().stream()
+                    .filter(e -> e.getValue().getStatus() == RunStatus.COMPLETED
+                            || e.getValue().getStatus() == RunStatus.FAILED
+                            || e.getValue().getStatus() == RunStatus.CANCELLED)
+                    .sorted(Comparator.comparing(e -> e.getValue().getUpdatedAt() == null
+                            ? Instant.EPOCH : e.getValue().getUpdatedAt()))
+                    .toList();
+            int toDrop = Math.min(candidates.size(), runs.size() - 200);
+            for (int i = 0; i < toDrop; i++) {
+                evictInMemoryCache(candidates.get(i).getKey());
+                evicted++;
+            }
+        }
+        if (evicted > 0) {
+            log.info("Evicted {} completed runs from in-memory cache (remaining={})", evicted, runs.size());
+        }
+    }
+
+    public int cachedRunCount() {
+        return runs.size();
+    }
+
     /**
      * Evicts in-memory state for a run to simulate a JVM crash/restart during testing.
      */
@@ -673,6 +722,8 @@ public class AgentOrchestrator {
         runs.remove(runId);
         runRoutedTools.remove(runId);
         runSeenCalls.remove(runId);
+        runLlmRoutings.remove(runId);
+        runOptionsMap.remove(runId);
     }
 
     @PreDestroy
