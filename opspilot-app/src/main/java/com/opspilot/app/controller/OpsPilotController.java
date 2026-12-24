@@ -34,6 +34,9 @@ import com.opspilot.core.routing.ToolRouteResult;
 import com.opspilot.core.stream.SseEventHub;
 import com.opspilot.eval.DefaultEvalRunner;
 import com.opspilot.eval.benchmark.EvalComparisonReport;
+import com.opspilot.eval.benchmark.LlmAbEvalReport;
+import com.opspilot.eval.benchmark.ReliabilityEvalReport;
+import com.opspilot.eval.benchmark.RetrievalAblationReport;
 import com.opspilot.eval.replay.RecordedTrajectory;
 import com.opspilot.eval.replay.ReplayReport;
 import com.opspilot.eval.replay.RunTrajectoryRecorder;
@@ -140,6 +143,7 @@ public class OpsPilotController {
                 Map.entry("status", "UP"),
                 Map.entry("app", "OpsPilot"),
                 Map.entry("llmMode", llmClient.mode()),
+                Map.entry("embeddingProvider", toolRouter.embeddingProviderName()),
                 Map.entry("telemetryMode", telemetryMode),
                 Map.entry("publicDemo", publicDemo),
                 Map.entry("sandboxMode", sandboxExecutor.mode()),
@@ -432,6 +436,28 @@ public class OpsPilotController {
     @PostMapping("/eval/benchmark")
     public EvalComparisonReport runEvalBenchmark() {
         return evalRunner.runComparativeBenchmark();
+    }
+
+    @PostMapping("/eval/retrieval")
+    public RetrievalAblationReport runRetrievalAblation(@RequestParam(value = "topK", defaultValue = "8") int topK) {
+        return evalRunner.runRetrievalAblation(topK);
+    }
+
+    @PostMapping("/eval/reliability")
+    public ReliabilityEvalReport runReliabilitySuite() {
+        return evalRunner.runReliabilitySuite();
+    }
+
+    @PostMapping("/eval/llm-ab")
+    public LlmAbEvalReport runLlmAbEval(@RequestBody(required = false) LlmAbRequest request) {
+        int maxCases = (request == null || request.maxCases() <= 0) ? 5 : request.maxCases();
+        List<Integer> topKs = (request == null || request.topKs() == null || request.topKs().isEmpty())
+                ? List.of(52, 8) : request.topKs();
+        LlmRoutingConfig routing = request == null ? null : request.llmRouting();
+        return evalRunner.runRealLlmAbEval(routing, maxCases, topKs);
+    }
+
+    public record LlmAbRequest(int maxCases, List<Integer> topKs, LlmRoutingConfig llmRouting) {
     }
 
     @GetMapping("/eval/runs")

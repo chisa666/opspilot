@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "opspilot.guardrail")
 public class AgentGuardrailProperties {
     private int maxSteps = 12;
-    private int maxTotalTokens = 32000;
+    private int maxTotalTokens = 64000;
     private int maxConsecutiveToolFailures = 3;
     private int maxLlmRetries = 2;
 

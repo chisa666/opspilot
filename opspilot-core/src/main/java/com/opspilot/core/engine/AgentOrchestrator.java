@@ -85,8 +85,20 @@ public class AgentOrchestrator {
     private final Map<String, GraphState> runs = new ConcurrentHashMap<>();
     private final Map<String, List<ToolDescriptor>> runRoutedTools = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> runSeenCalls = new ConcurrentHashMap<>();
-    // Transient per-run BYOK routing credentials (never persisted to DB/checkpoints/logs, cleared on completion/error)
+    // Transient per-run BYOK routing credentials & options (never persisted to DB/checkpoints/logs)
     private final Map<String, LlmRoutingConfig> runLlmRoutings = new ConcurrentHashMap<>();
+    private final Map<String, RunOptions> runOptionsMap = new ConcurrentHashMap<>();
+
+    public record RunOptions(
+            int topK,
+            boolean disableMemoryRecall,
+            boolean disableMemoryWrite,
+            LlmRoutingConfig llmRouting
+    ) {
+        public static RunOptions defaults(LlmRoutingConfig routing) {
+            return new RunOptions(DEFAULT_TOP_K_TOOLS, false, false, routing);
+        }
+    }
 
     public AgentOrchestrator(
             LlmClient llmClient,
@@ -134,6 +146,11 @@ public class AgentOrchestrator {
     }
 
     public GraphState startRun(String incidentId, String customAlertMessage, LlmRoutingConfig routingConfig) {
+        return startRun(incidentId, customAlertMessage, RunOptions.defaults(routingConfig));
+    }
+
+    public GraphState startRun(String incidentId, String customAlertMessage, RunOptions options) {
+        RunOptions safeOpts = options == null ? RunOptions.defaults(null) : options;
         String runId = "run-" + UUID.randomUUID().toString().substring(0, 8);
         Optional<IncidentScenario> scenarioOpt = incidentStore.findById(incidentId);
 
@@ -146,8 +163,9 @@ public class AgentOrchestrator {
         state.addMessage("user", alertMessage);
         runs.put(runId, state);
         runSeenCalls.put(runId, ConcurrentHashMap.newKeySet());
-        if (routingConfig != null && routingConfig.isValid()) {
-            runLlmRoutings.put(runId, routingConfig);
+        runOptionsMap.put(runId, safeOpts);
+        if (safeOpts.llmRouting() != null && safeOpts.llmRouting().isValid()) {
+            runLlmRoutings.put(runId, safeOpts.llmRouting());
         }
         runStateRepository.upsertRun(state);
 
@@ -175,8 +193,11 @@ public class AgentOrchestrator {
                     "virtualThread", Thread.currentThread().isVirtual()
             ));
 
+            RunOptions opts = runOptionsMap.getOrDefault(runId, RunOptions.defaults(routing));
+            int requestedTopK = Math.max(1, opts.topK());
+
             long routeStart = System.currentTimeMillis();
-            ToolRouteResult routeResult = toolRouter.route(state.getAlertMessage(), DEFAULT_TOP_K_TOOLS);
+            ToolRouteResult routeResult = toolRouter.route(state.getAlertMessage(), requestedTopK);
             long routeMs = System.currentTimeMillis() - routeStart;
             traceService.recordSpan(runId, "TOOL_ROUTER", "hybrid_tool_rag", "OK", routeMs, 0, 0,
                     Map.of("totalTools", routeResult.totalToolCount(),
@@ -199,27 +220,31 @@ public class AgentOrchestrator {
             routedPayload.put("rankings", routeResult.rankings());
             eventHub.publish(runId, AgentEventType.TOOL_ROUTED, "tool_router", routedPayload);
 
-            // Layered long-term memory recall (pgvector HNSW / H2 cosine)
-            eventHub.publish(runId, AgentEventType.NODE_ENTERED, "memory_recall", Map.of(
-                    "backend", memoryService.backendMode(),
-                    "service", state.getServiceName() == null ? "" : state.getServiceName()
-            ));
-            long memStart = System.currentTimeMillis();
-            List<IncidentMemory> memories = memoryService.recall(state.getServiceName(), state.getAlertMessage(), 3);
-            long memMs = System.currentTimeMillis() - memStart;
-            traceService.recordSpan(runId, "MEMORY_RECALL", memoryService.backendMode(), "OK", memMs, 0, 0,
-                    Map.of("recalledCount", memories.size()), null);
-            state.setRecalledMemories(memories);
-            if (!memories.isEmpty()) {
-                String recallSummary = memories.stream()
-                        .map(m -> m.title() + " (sim=" + m.similarityScore() + ")")
-                        .reduce((a, b) -> a + "；" + b).orElse("");
-                eventHub.publish(runId, AgentEventType.THOUGHT, "memory_recall", Map.of(
-                        "thought", "从长期故障记忆库（" + memoryService.backendMode() + "）召回 "
-                                + memories.size() + " 条相似历史复盘：" + recallSummary,
-                        "recalledCount", memories.size(),
-                        "memoryIds", memories.stream().map(IncidentMemory::memoryId).toList()
+            // Layered long-term memory recall (skipped when eval isolation is enabled)
+            if (opts.disableMemoryRecall()) {
+                state.setRecalledMemories(List.of());
+            } else {
+                eventHub.publish(runId, AgentEventType.NODE_ENTERED, "memory_recall", Map.of(
+                        "backend", memoryService.backendMode(),
+                        "service", state.getServiceName() == null ? "" : state.getServiceName()
                 ));
+                long memStart = System.currentTimeMillis();
+                List<IncidentMemory> memories = memoryService.recall(state.getServiceName(), state.getAlertMessage(), 3);
+                long memMs = System.currentTimeMillis() - memStart;
+                traceService.recordSpan(runId, "MEMORY_RECALL", memoryService.backendMode(), "OK", memMs, 0, 0,
+                        Map.of("recalledCount", memories.size()), null);
+                state.setRecalledMemories(memories);
+                if (!memories.isEmpty()) {
+                    String recallSummary = memories.stream()
+                            .map(m -> m.title() + " (sim=" + m.similarityScore() + ")")
+                            .reduce((a, b) -> a + "；" + b).orElse("");
+                    eventHub.publish(runId, AgentEventType.THOUGHT, "memory_recall", Map.of(
+                            "thought", "从长期故障记忆库（" + memoryService.backendMode() + "）召回 "
+                                    + memories.size() + " 条相似历史复盘：" + recallSummary,
+                            "recalledCount", memories.size(),
+                            "memoryIds", memories.stream().map(IncidentMemory::memoryId).toList()
+                    ));
+                }
             }
             approvalService.saveCheckpoint(state, "memory_recall");
 
@@ -383,19 +408,22 @@ public class AgentOrchestrator {
             if (response.finalAnswer()) {
                 state.setFinalReport(response.content());
                 state.setStatus(RunStatus.COMPLETED);
+                RunOptions doneOpts = runOptionsMap.remove(runId);
                 runLlmRoutings.remove(runId);
                 approvalService.saveCheckpoint(state, "end");
                 traceService.updateTraceTotals(state);
-                try {
-                    String title = (state.getServiceName() == null ? "service" : state.getServiceName())
-                            + " " + (state.getIncidentId() == null ? state.getRunId() : state.getIncidentId()) + " 排障复盘";
-                    String condensed = contextCompressor.compressToolOutput("postmortem", response.content(), 600).compressedText();
-                    memoryService.recordWithConflictResolution(
-                            state.getServiceName(), "POSTMORTEM", title, condensed,
-                            Map.of("runId", runId, "incidentId", state.getIncidentId() == null ? "" : state.getIncidentId())
-                    );
-                } catch (Exception memEx) {
-                    log.warn("Failed to archive postmortem memory for runId={}: {}", runId, memEx.getMessage());
+                if (doneOpts == null || !doneOpts.disableMemoryWrite()) {
+                    try {
+                        String title = (state.getServiceName() == null ? "service" : state.getServiceName())
+                                + " " + (state.getIncidentId() == null ? state.getRunId() : state.getIncidentId()) + " 排障复盘";
+                        String condensed = contextCompressor.compressToolOutput("postmortem", response.content(), 600).compressedText();
+                        memoryService.recordWithConflictResolution(
+                                state.getServiceName(), "POSTMORTEM", title, condensed,
+                                Map.of("runId", runId, "incidentId", state.getIncidentId() == null ? "" : state.getIncidentId())
+                        );
+                    } catch (Exception memEx) {
+                        log.warn("Failed to archive postmortem memory for runId={}: {}", runId, memEx.getMessage());
+                    }
                 }
                 eventHub.publish(runId, AgentEventType.FINAL_ANSWER, "synthesizer", Map.of(
                         "report", response.content(),
@@ -610,6 +638,7 @@ public class AgentOrchestrator {
     private void failRun(GraphState state, Exception ex) {
         log.error("Agent run failed: runId={}", state.getRunId(), ex);
         runLlmRoutings.remove(state.getRunId());
+        runOptionsMap.remove(state.getRunId());
         state.setStatus(RunStatus.FAILED);
         state.setErrorMessage(ex.getMessage());
         try {

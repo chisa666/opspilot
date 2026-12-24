@@ -56,6 +56,8 @@ opspilot:
   llm:
     mode: ${OPSPILOT_LLM_MODE:mock}
     disable-thinking: ${OPSPILOT_LLM_DISABLE_THINKING:true}
+  embedding:
+    mode: ${OPSPILOT_EMBEDDING_MODE:local}
   telemetry:
     mode: ${OPSPILOT_TELEMETRY_MODE:simulated}
   sandbox:

@@ -3,6 +3,8 @@ package com.opspilot.core.routing;
 import com.opspilot.common.model.ToolDescriptor;
 import com.opspilot.common.model.ToolRiskLevel;
 import com.opspilot.mcp.tool.OpsToolRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -15,31 +17,51 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Hybrid Tool RAG router combining BM25 lexical scoring + dense vector similarity
- * via Reciprocal Rank Fusion (RRF) to keep LLM tool-schema prompts compact and accurate.
+ * Hybrid Tool RAG router supporting pluggable retrieval strategies for ablation benchmarking:
+ * BM25_ONLY, VECTOR_ONLY, HYBRID_LINEAR, HYBRID_RRF, and HYBRID_RRF_WITH_RULES.
+ * Guarantees that returned rankings always match selectedTools 1-to-1.
  */
 @Service
 public class HybridToolRouter {
 
+    private static final Logger log = LoggerFactory.getLogger(HybridToolRouter.class);
     private static final double BM25_K1 = 1.5;
     private static final double BM25_B = 0.75;
     private static final double RRF_K = 60.0;
     private static final int DEFAULT_TOP_K = 8;
+
+    public enum RetrievalStrategy {
+        BM25_ONLY,
+        VECTOR_ONLY,
+        HYBRID_LINEAR,
+        HYBRID_RRF,
+        HYBRID_RRF_WITH_RULES
+    }
 
     private final TextEmbeddingProvider embeddingProvider;
     private final List<IndexedTool> index = new ArrayList<>();
     private final Map<String, Integer> docFreq = new HashMap<>();
     private final double avgDocLength;
     private final int fullCatalogEstimatedTokens;
+    private volatile String indexedVectorSpace;
 
     public HybridToolRouter(OpsToolRegistry toolRegistry, TextEmbeddingProvider embeddingProvider) {
         this.embeddingProvider = embeddingProvider;
+        List<ToolDescriptor> descriptors = new ArrayList<>(toolRegistry.listDescriptors());
+        List<String> docTexts = new ArrayList<>(descriptors.size());
+        for (ToolDescriptor desc : descriptors) {
+            docTexts.add(desc.name() + " " + desc.category() + " " + desc.description()
+                    + " " + String.join(" ", desc.tags()) + " " + String.join(" ", desc.parameters().keySet()));
+        }
+
+        // Single batch call speeds up remote/local neural embedding indexing dramatically
+        List<float[]> vectors = embeddingProvider.embedBatch(docTexts);
+
         int totalLen = 0;
         int totalChars = 0;
-
-        for (ToolDescriptor desc : toolRegistry.listDescriptors()) {
-            String docText = desc.name() + " " + desc.category() + " " + desc.description()
-                    + " " + String.join(" ", desc.tags()) + " " + String.join(" ", desc.parameters().keySet());
+        for (int i = 0; i < descriptors.size(); i++) {
+            ToolDescriptor desc = descriptors.get(i);
+            String docText = docTexts.get(i);
             List<String> tokens = LocalSemanticEmbeddingProvider.tokenizeWithSynonyms(docText);
             Map<String, Integer> tf = new HashMap<>();
             for (String tok : tokens) {
@@ -48,39 +70,106 @@ public class HybridToolRouter {
             for (String uniqueTok : tf.keySet()) {
                 docFreq.merge(uniqueTok, 1, Integer::sum);
             }
-            float[] vector = embeddingProvider.embed(docText);
             int schemaTokens = estimateTokens(desc);
             totalLen += tokens.size();
             totalChars += schemaTokens;
-            index.add(new IndexedTool(desc, tf, tokens.size(), vector, schemaTokens));
+            index.add(new IndexedTool(desc, docText, tf, tokens.size(), vectors.get(i), schemaTokens));
         }
 
         this.avgDocLength = index.isEmpty() ? 1.0 : (double) totalLen / index.size();
         this.fullCatalogEstimatedTokens = totalChars;
+        this.indexedVectorSpace = embeddingProvider.providerName();
+        log.info("Indexed {} tools for HybridToolRouter using embeddingProvider={}",
+                index.size(), this.indexedVectorSpace);
     }
 
     public ToolRouteResult route(String query) {
-        return route(query, DEFAULT_TOP_K);
+        return route(query, DEFAULT_TOP_K, RetrievalStrategy.HYBRID_RRF_WITH_RULES);
     }
 
     public ToolRouteResult route(String query, int requestedTopK) {
+        return route(query, requestedTopK, RetrievalStrategy.HYBRID_RRF_WITH_RULES);
+    }
+
+    public ToolRouteResult route(String query, int requestedTopK, RetrievalStrategy strategy) {
+        return routeInternal(query, requestedTopK, strategy, this.embeddingProvider, null);
+    }
+
+    public ToolRouteResult routeWithCustomProvider(
+            String query,
+            int requestedTopK,
+            RetrievalStrategy strategy,
+            TextEmbeddingProvider customProvider,
+            List<float[]> precomputedDocVectors
+    ) {
+        return routeInternal(query, requestedTopK, strategy, customProvider, precomputedDocVectors);
+    }
+
+    public List<String> indexedDocTexts() {
+        List<String> list = new ArrayList<>(index.size());
+        for (IndexedTool t : index) {
+            list.add(t.docText());
+        }
+        return list;
+    }
+
+    public String embeddingProviderName() {
+        return embeddingProvider.providerName();
+    }
+
+    private ToolRouteResult routeInternal(
+            String query,
+            int requestedTopK,
+            RetrievalStrategy strategy,
+            TextEmbeddingProvider activeProvider,
+            List<float[]> customDocVectors
+    ) {
         int topK = Math.max(1, Math.min(requestedTopK, index.size()));
-        List<String> queryTokens = LocalSemanticEmbeddingProvider.tokenizeWithSynonyms(query == null ? "" : query);
-        float[] queryVec = embeddingProvider.embed(query == null ? "" : query);
+        String safeQuery = query == null ? "" : query;
+        List<String> queryTokens = LocalSemanticEmbeddingProvider.tokenizeWithSynonyms(safeQuery);
 
         int n = index.size();
         double[] bm25Scores = new double[n];
         double[] vecScores = new double[n];
+        double maxBm25 = 0.0;
+
+        float[] queryVec = null;
+        if (strategy != RetrievalStrategy.BM25_ONLY) {
+            queryVec = activeProvider.embed(safeQuery);
+            // Prevent cross-vector-space cosine mismatch if provider recovered from fallback after startup
+            if (customDocVectors == null && activeProvider == this.embeddingProvider) {
+                String currentSpace = this.embeddingProvider.providerName();
+                if (!currentSpace.equals(this.indexedVectorSpace)) {
+                    synchronized (this) {
+                        if (!currentSpace.equals(this.indexedVectorSpace)) {
+                            List<float[]> refreshed = this.embeddingProvider.embedBatch(indexedDocTexts());
+                            for (int i = 0; i < index.size(); i++) {
+                                IndexedTool old = index.get(i);
+                                index.set(i, new IndexedTool(old.descriptor(), old.docText(),
+                                        old.termFreq(), old.docLength(), refreshed.get(i), old.estimatedTokens()));
+                            }
+                            this.indexedVectorSpace = this.embeddingProvider.providerName();
+                            log.info("Re-indexed {} tool vectors into vector space={}", index.size(), this.indexedVectorSpace);
+                        }
+                    }
+                }
+            }
+        }
 
         for (int i = 0; i < n; i++) {
             IndexedTool tool = index.get(i);
             bm25Scores[i] = computeBm25(queryTokens, tool);
-            vecScores[i] = Math.max(0.0, LocalSemanticEmbeddingProvider.cosine(queryVec, tool.vector()));
+            if (bm25Scores[i] > maxBm25) {
+                maxBm25 = bm25Scores[i];
+            }
+            if (queryVec != null) {
+                float[] docVec = customDocVectors != null ? customDocVectors.get(i) : tool.vector();
+                vecScores[i] = Math.max(0.0, LocalSemanticEmbeddingProvider.cosine(queryVec, docVec));
+            }
         }
 
         List<Integer> bm25Order = sortIndicesByScoreDesc(bm25Scores);
         List<Integer> vecOrder = sortIndicesByScoreDesc(vecScores);
-
         double[] bm25Rank = new double[n];
         double[] vecRank = new double[n];
         for (int r = 0; r < n; r++) {
@@ -89,29 +178,41 @@ public class HybridToolRouter {
         }
 
         List<ToolRouteResult.ScoredTool> scored = new ArrayList<>(n);
+        Map<String, ToolRouteResult.ScoredTool> scoreByName = new HashMap<>(n);
+        Map<String, IndexedTool> byName = new LinkedHashMap<>(n);
+
         for (int i = 0; i < n; i++) {
             IndexedTool tool = index.get(i);
-            double rrf = (1.0 / (RRF_K + bm25Rank[i])) + (1.0 / (RRF_K + vecRank[i]));
-            // Slight boost when lexical hit is actually positive
-            if (bm25Scores[i] > 0) {
-                rrf += 0.002;
+            double combined;
+            switch (strategy) {
+                case BM25_ONLY -> combined = bm25Scores[i];
+                case VECTOR_ONLY -> combined = vecScores[i];
+                case HYBRID_LINEAR -> {
+                    double normBm25 = maxBm25 <= 1e-12 ? 0.0 : bm25Scores[i] / maxBm25;
+                    combined = 0.5 * normBm25 + 0.5 * vecScores[i];
+                }
+                case HYBRID_RRF, HYBRID_RRF_WITH_RULES -> {
+                    combined = (1.0 / (RRF_K + bm25Rank[i])) + (1.0 / (RRF_K + vecRank[i]));
+                    if (bm25Scores[i] > 0) {
+                        combined += 0.002;
+                    }
+                }
+                default -> combined = 0.0;
             }
-            scored.add(new ToolRouteResult.ScoredTool(
+            ToolRouteResult.ScoredTool st = new ToolRouteResult.ScoredTool(
                     tool.descriptor().name(),
                     tool.descriptor().category(),
                     tool.descriptor().riskLevel().name(),
                     round4(bm25Scores[i]),
                     round4(vecScores[i]),
-                    round4(rrf)
-            ));
+                    round4(combined)
+            );
+            scored.add(st);
+            scoreByName.put(st.toolName(), st);
+            byName.put(tool.descriptor().name(), tool);
         }
 
         scored.sort(Comparator.comparingDouble(ToolRouteResult.ScoredTool::rrfScore).reversed());
-
-        Map<String, IndexedTool> byName = new LinkedHashMap<>();
-        for (IndexedTool t : index) {
-            byName.put(t.descriptor().name(), t);
-        }
 
         Set<String> chosenNames = new LinkedHashSet<>();
         for (ToolRouteResult.ScoredTool s : scored) {
@@ -121,18 +222,22 @@ public class HybridToolRouter {
             chosenNames.add(s.toolName());
         }
 
-        // Ensure core diagnostic triad + matching remediation tool coverage when topK >= 6
-        if (topK >= 6) {
-            ensureCoreCoverage(query == null ? "" : query, chosenNames, topK);
+        if (strategy == RetrievalStrategy.HYBRID_RRF_WITH_RULES && topK >= 6 && topK < index.size()) {
+            ensureCoreCoverage(safeQuery, chosenNames, topK);
         }
 
-        List<ToolDescriptor> selected = new ArrayList<>();
+        List<ToolDescriptor> selected = new ArrayList<>(chosenNames.size());
+        List<ToolRouteResult.ScoredTool> finalRankings = new ArrayList<>(chosenNames.size());
         int routedTokens = 0;
         for (String name : chosenNames) {
             IndexedTool t = byName.get(name);
             if (t != null) {
                 selected.add(t.descriptor());
                 routedTokens += t.estimatedTokens();
+                ToolRouteResult.ScoredTool st = scoreByName.get(name);
+                if (st != null) {
+                    finalRankings.add(st);
+                }
             }
         }
 
@@ -143,7 +248,7 @@ public class HybridToolRouter {
         return new ToolRouteResult(
                 query,
                 selected,
-                scored.subList(0, Math.min(topK, scored.size())),
+                finalRankings,
                 index.size(),
                 selected.size(),
                 fullCatalogEstimatedTokens,
@@ -159,18 +264,24 @@ public class HybridToolRouter {
         mustConsider.add("query_error_logs");
         mustConsider.add("list_deployments");
 
-        if (lower.contains("sql") || lower.contains("pool") || lower.contains("hikari")
+        boolean hasRedis = lower.contains("redis") || lower.contains("热键")
+                || lower.contains("hotkey") || lower.contains("hot key")
+                || lower.contains("大键") || lower.contains("429") || lower.contains("限流")
+                || lower.matches(".*\\bcache\\b.*") || lower.contains("缓存");
+
+        if (lower.contains("slow sql") || lower.contains("慢sql") || lower.contains("慢查询")
+                || lower.contains("pool") || lower.contains("hikari")
                 || lower.contains("pg_sleep") || lower.contains("postgres") || lower.contains("pid")
-                || lower.contains("连接池") || lower.contains("数据库") || lower.contains("慢查询")) {
+                || lower.contains("连接池") || lower.contains("数据库")) {
             mustConsider.add("query_slow_sql");
             mustConsider.add("query_db_connection_pool");
-            if (lower.contains("pg_sleep") || lower.contains("postgres") || lower.contains("pid") || lower.contains("慢查询")) {
+            if (lower.contains("pg_sleep") || lower.contains("postgres") || lower.contains("pid")) {
                 mustConsider.add("kill_slow_query");
             } else {
                 mustConsider.add("rollback_release");
             }
-        } else if (lower.contains("429") || lower.contains("限流") || lower.contains("redis")
-                || lower.contains("热键") || lower.contains("hotkey") || lower.contains("大键")) {
+        }
+        if (hasRedis) {
             mustConsider.add("query_redis_hotkeys");
             mustConsider.add("query_redis_memory_stats");
             if (lower.contains("大键") || lower.contains("evict") || lower.contains("删除")) {
@@ -178,15 +289,17 @@ public class HybridToolRouter {
             } else {
                 mustConsider.add("update_rate_limit");
             }
-        } else if (lower.contains("docker") || lower.contains("容器") || lower.contains("git") || lower.contains("jvm")) {
+        }
+        if (lower.contains("docker") || lower.contains("容器") || lower.contains("git") || lower.contains("jvm")) {
             mustConsider.add("list_k8s_pods");
             mustConsider.add("query_jvm_gc_stats");
-        } else if (lower.contains("oom") || lower.contains("gc") || lower.contains("超时")
-                || lower.contains("rollback") || lower.contains("回滚")) {
+        }
+        if (lower.contains("oom") || lower.contains("gc") || lower.contains("memory leak") || lower.contains("leak")
+                || lower.contains("内存泄漏") || lower.contains("rollback") || lower.contains("回滚")
+                || (!hasRedis && (lower.contains("超时") || lower.contains("timeout")))) {
             mustConsider.add("rollback_release");
         }
 
-        // Replace lowest-ranked non-essential entries if a core tool wasn't already picked
         List<String> list = new ArrayList<>(chosenNames);
         for (String candidate : mustConsider) {
             if (chosenNames.contains(candidate)) {
@@ -237,7 +350,6 @@ public class HybridToolRouter {
     private int estimateTokens(ToolDescriptor d) {
         String schemaLike = "{\"name\":\"" + d.name() + "\",\"description\":\"" + d.description()
                 + "\",\"risk\":\"" + d.riskLevel().name() + "\",\"parameters\":" + d.parameters() + "}";
-        // Approximate JSON + mixed CJK/English token count
         return Math.max(40, (int) Math.ceil(schemaLike.length() / 2.2));
     }
 
@@ -253,6 +365,7 @@ public class HybridToolRouter {
 
     private record IndexedTool(
             ToolDescriptor descriptor,
+            String docText,
             Map<String, Integer> termFreq,
             int docLength,
             float[] vector,

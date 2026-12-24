@@ -3,6 +3,7 @@ package com.opspilot.core.llm;
 import com.opspilot.common.model.GraphState;
 import com.opspilot.common.model.ToolDescriptor;
 import com.opspilot.common.model.ToolExecutionResult;
+import com.opspilot.core.context.ContextCompressor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -15,15 +16,38 @@ import java.util.stream.Collectors;
 
 /**
  * Deterministic multi-step incident investigator that works without any external API key.
- * In Milestone 2 it collects 4-dim diagnostic evidence, proposes the appropriate HIGH_RISK_WRITE
- * remediation tool to trigger the HITL approval gate, and synthesizes a recovery or safe-fallback report.
+ * Strictly honors the provided availableTools candidate list (never hallucinates unrouted tools)
+ * and computes real prompt token counts from the exact prompt string sent to real LLMs.
  */
 @Component
 @ConditionalOnProperty(name = "opspilot.llm.mode", havingValue = "mock", matchIfMissing = true)
 public class SimulatedLlmClient implements LlmClient {
 
+    private final ContextCompressor contextCompressor;
+
+    public SimulatedLlmClient(ContextCompressor contextCompressor) {
+        this.contextCompressor = contextCompressor;
+    }
+
     @Override
     public LlmResponse planNext(GraphState state, List<ToolDescriptor> availableTools) {
+        List<ToolDescriptor> safeTools = availableTools == null ? List.of() : availableTools;
+        Set<String> allowed = safeTools.stream()
+                .map(ToolDescriptor::name)
+                .collect(Collectors.toSet());
+
+        int promptTokens = estimatePromptTokens(state, safeTools);
+
+        // Strictly respect empty candidate tool list (fixes audit defect!)
+        if (allowed.isEmpty()) {
+            return LlmResponse.answer(
+                    "当前候选工具列表为空，无法调用任何诊断或止血工具，拒绝凭空猜测根因。",
+                    "## 诊断中止：缺少可用工具\n\n当前候选工具列表为空，未执行任何观测或处置动作。",
+                    promptTokens,
+                    48
+            );
+        }
+
         Set<String> calledTools = state.getToolObservations().stream()
                 .map(ToolExecutionResult::toolName)
                 .collect(Collectors.toSet());
@@ -36,70 +60,57 @@ public class SimulatedLlmClient implements LlmClient {
             baseArgs.put("service", state.getServiceName());
         }
 
-        if (!calledTools.contains("query_metrics")) {
+        if (allowed.contains("query_metrics") && !calledTools.contains("query_metrics")) {
             return LlmResponse.toolCall(
                     "收到告警，第一步先查询服务实时监控指标（P99、错误率、连接池、CPU/JVM）以确认故障表现面。",
-                    "query_metrics",
-                    baseArgs,
-                    320,
-                    56
+                    "query_metrics", baseArgs, promptTokens, 56
             );
         }
 
-        if (!calledTools.contains("query_error_logs")) {
+        if (allowed.contains("query_error_logs") && !calledTools.contains("query_error_logs")) {
             return LlmResponse.toolCall(
                     "已获取监控异常指标，下一步检索最近 ERROR/WARN 报错日志定位直接故障信号。",
-                    "query_error_logs",
-                    baseArgs,
-                    480,
-                    64
+                    "query_error_logs", baseArgs, promptTokens, 64
             );
         }
 
-        if (!calledTools.contains("list_deployments")) {
+        if (allowed.contains("list_deployments") && !calledTools.contains("list_deployments")) {
             return LlmResponse.toolCall(
                     "已获取异常日志，检查最近发布与配置变更记录，判断是否存在变更相关性。",
-                    "list_deployments",
-                    baseArgs,
-                    610,
-                    58
+                    "list_deployments", baseArgs, promptTokens, 58
             );
         }
 
-        if (!calledTools.contains("query_slow_sql")) {
+        if (allowed.contains("query_slow_sql") && !calledTools.contains("query_slow_sql")) {
             return LlmResponse.toolCall(
                     "排查数据库层面风险，调用慢 SQL 分析工具确认是否存在全表扫描或热点查询。",
-                    "query_slow_sql",
-                    baseArgs,
-                    720,
-                    52
+                    "query_slow_sql", baseArgs, promptTokens, 52
             );
         }
 
-        // Propose HIGH_RISK_WRITE remediation once if not yet attempted/decided
+        // Propose HIGH_RISK_WRITE remediation ONLY if present in routed candidate tools
         Optional<RemediationPlan> remediationOpt = inferRemediation(state);
         if (remediationOpt.isPresent()) {
             RemediationPlan plan = remediationOpt.get();
-            boolean alreadyHandled = calledTools.contains(plan.toolName());
-            if (!alreadyHandled) {
+            if (allowed.contains(plan.toolName()) && !calledTools.contains(plan.toolName())) {
                 return LlmResponse.toolCall(
                         "已完成四维只读取证并锁定根因，拟执行高危处置工具 `" + plan.toolName()
                                 + "` 进行应急止血（将自动触发 HITL 人工审批门禁与幂等锁保护）。",
-                        plan.toolName(),
-                        plan.args(),
-                        810,
-                        72
+                        plan.toolName(), plan.args(), promptTokens, 72
                 );
             }
         }
 
-        String report = synthesizeReport(state, remediationOpt.orElse(null));
+        String report = synthesizeReport(state, remediationOpt.orElse(null), allowed);
         return LlmResponse.answer(
-                "已完成诊断取证、应急处置审批闭环，生成最终根因报告与复盘建议。",
-                report,
-                890,
-                220
+                "已完成候选工具范围内的诊断取证，生成最终分析报告。",
+                report, promptTokens, 220
         );
+    }
+
+    private int estimatePromptTokens(GraphState state, List<ToolDescriptor> availableTools) {
+        String prompt = SpringAiLlmClient.buildPromptText(state, availableTools, contextCompressor, true);
+        return Math.max(80, (int) Math.ceil(prompt.length() / 2.2));
     }
 
     private Optional<RemediationPlan> inferRemediation(GraphState state) {
@@ -145,7 +156,7 @@ public class SimulatedLlmClient implements LlmClient {
         return Optional.empty();
     }
 
-    private String synthesizeReport(GraphState state, RemediationPlan plan) {
+    private String synthesizeReport(GraphState state, RemediationPlan plan, Set<String> allowed) {
         String service = state.getServiceName() == null ? "目标服务" : state.getServiceName();
         String incidentId = state.getIncidentId() == null ? "CUSTOM" : state.getIncidentId();
 
@@ -168,15 +179,18 @@ public class SimulatedLlmClient implements LlmClient {
 
         sb.append("\n### 3. 应急处置结果（HITL 审批闭环）\n");
         if (plan != null) {
-            Optional<ToolExecutionResult> remObs = state.getToolObservations().stream()
-                    .filter(o -> o.toolName().equals(plan.toolName()))
-                    .findFirst();
-            if (remObs.isPresent() && remObs.get().success()) {
-                sb.append("- **已执行并验证**：`").append(plan.toolName()).append("` 参数=").append(plan.args()).append("\n");
-                sb.append("- 执行结果：").append(remObs.get().summary()).append("\n");
-            } else if (remObs.isPresent()) {
-                sb.append("- **未执行变更（人工审批拒绝）**：`").append(plan.toolName()).append("` —— ").append(remObs.get().summary()).append("\n");
-                sb.append("- 人工处置参考命令：请由值班工程师核验后手动执行 `").append(plan.toolName()).append("` ").append(plan.args()).append("\n");
+            if (!allowed.contains(plan.toolName())) {
+                sb.append("- **缺少止血工具**：候选工具列表未包含 `").append(plan.toolName()).append("`，请人工介入或调整 Tool RAG 召回。\n");
+            } else {
+                Optional<ToolExecutionResult> remObs = state.getToolObservations().stream()
+                        .filter(o -> o.toolName().equals(plan.toolName()))
+                        .findFirst();
+                if (remObs.isPresent() && remObs.get().success()) {
+                    sb.append("- **已执行并验证**：`").append(plan.toolName()).append("` 参数=").append(plan.args()).append("\n");
+                    sb.append("- 执行结果：").append(remObs.get().summary()).append("\n");
+                } else if (remObs.isPresent()) {
+                    sb.append("- **未执行变更（人工审批拒绝）**：`").append(plan.toolName()).append("` —— ").append(remObs.get().summary()).append("\n");
+                }
             }
         } else {
             sb.append("- 建议结合监控与链路追踪继续缩小异常依赖范围。\n");

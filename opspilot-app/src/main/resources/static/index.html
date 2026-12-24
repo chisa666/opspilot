@@ -1017,10 +1017,14 @@
       <div class="container-wide">
         <div class="page-header" style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;">
           <div>
-            <h1>离线评测基准</h1>
-            <p>以下为 5 类离线故障夹具（仅用于回归测试与 Benchmark，不混入真实排障界面）。</p>
+            <h1>离线评测基准（三套独立评测）</h1>
+            <p>零公式估算：分别评测工具检索消融、真实执行对比（Full-52 vs Top-8）与工程可靠性护栏。</p>
           </div>
-          <button class="btn btn-primary" id="runEvalBtn">运行 30 用例对比评测</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-outline btn-sm" id="runRetrievalBtn">① 检索消融 (5策略)</button>
+            <button class="btn btn-outline btn-sm" id="runReliabilityBtn">② 可靠性回归 (6项)</button>
+            <button class="btn btn-primary btn-sm" id="runEvalBtn">③ 30 用例真对比评测</button>
+          </div>
         </div>
         <div id="evalOutput"></div>
         <div class="tool-grid" id="scenarioGrid" style="margin-top:18px;"></div>
@@ -1849,6 +1853,55 @@
       box.innerHTML = `<strong>${res.totalToolCount} → Top-${res.selectedToolCount} 工具</strong> · Schema ≈ ${res.fullCatalogEstimatedTokens} → ${res.routedEstimatedTokens} Tokens · <strong>节省 ${res.tokenSavedPct}%</strong>`;
     };
 
+    document.getElementById('runRetrievalBtn').onclick = async () => {
+      const btn = document.getElementById('runRetrievalBtn');
+      btn.disabled = true; btn.textContent = '消融评测中...';
+      try {
+        const rep = await fetch('/api/eval/retrieval?topK=8', { method: 'POST' }).then(r => r.json());
+        const rows = (rep.strategies || []).map(s => `
+          <tr>
+            <td><strong>${escapeHtml(s.strategy)}</strong></td>
+            <td style="font-family:var(--mono);font-size:11.5px;">${escapeHtml(s.embeddingProvider)}</td>
+            <td>${(s.recallAtK * 100).toFixed(1)}%</td>
+            <td>${(s.precisionAtK * 100).toFixed(1)}%</td>
+            <td>${s.mrr}</td>
+            <td>${s.ndcgAtK}</td>
+            <td>${s.avgLatencyMs}ms</td>
+            <td>${s.avgSchemaTokens}</td>
+          </tr>`).join('');
+        document.getElementById('evalOutput').innerHTML = `
+          <div class="card">
+            <div style="font-size:13px;font-weight:600;margin-bottom:8px;">① 工具检索消融实验（${rep.totalCases} 用例 · Top-${rep.topK} · 当前 Embedding: <code>${escapeHtml(rep.activeEmbeddingProvider)}</code>）</div>
+            <table>
+              <thead><tr><th>检索策略</th><th>Embedding</th><th>Recall@${rep.topK}</th><th>Precision@${rep.topK}</th><th>MRR</th><th>NDCG@${rep.topK}</th><th>耗时</th><th>Schema Tokens</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>`;
+      } finally { btn.disabled = false; btn.textContent = '① 检索消融 (5策略)'; }
+    };
+
+    document.getElementById('runReliabilityBtn').onclick = async () => {
+      const btn = document.getElementById('runReliabilityBtn');
+      btn.disabled = true; btn.textContent = '回归中...';
+      try {
+        const rep = await fetch('/api/eval/reliability', { method: 'POST' }).then(r => r.json());
+        const rows = (rep.checks || []).map(c => `
+          <tr>
+            <td>${c.passed ? '✅' : '❌'} <code>${escapeHtml(c.name)}</code></td>
+            <td>${escapeHtml(c.detail)}</td>
+            <td>${c.latencyMs}ms</td>
+          </tr>`).join('');
+        document.getElementById('evalOutput').innerHTML = `
+          <div class="card">
+            <div style="font-size:13px;font-weight:600;margin-bottom:8px;">② 工程可靠性回归（${rep.passedChecks}/${rep.totalChecks} 通过 · ${rep.passRatePct}%）</div>
+            <table>
+              <thead><tr><th>检查项</th><th>结果说明</th><th>耗时</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>`;
+      } finally { btn.disabled = false; btn.textContent = '② 可靠性回归 (6项)'; }
+    };
+
     document.getElementById('runEvalBtn').onclick = async () => {
       const btn = document.getElementById('runEvalBtn');
       btn.disabled = true; btn.textContent = '评测中...';
@@ -1857,21 +1910,21 @@
         document.getElementById('evalOutput').innerHTML = `
           <div class="kpi-grid">
             <div class="card kpi"><div class="kpi-label">通过率 (Tool RAG)</div><div class="kpi-val">${(rep.toolRag.passRate * 100).toFixed(0)}%</div></div>
-            <div class="card kpi"><div class="kpi-label">Token 节省</div><div class="kpi-val">${rep.tokenSavedPct}%</div></div>
+            <div class="card kpi"><div class="kpi-label">Token 节省（实测 Prompt）</div><div class="kpi-val">${rep.tokenSavedPct}%</div></div>
             <div class="card kpi"><div class="kpi-label">召回率 (Recall)</div><div class="kpi-val">${(rep.toolRag.avgToolRecall * 100).toFixed(1)}%</div></div>
-            <div class="card kpi"><div class="kpi-label">护栏拦截率</div><div class="kpi-val">${rep.guardrailCompliancePct}%</div></div>
+            <div class="card kpi"><div class="kpi-label">护栏合规率</div><div class="kpi-val">${rep.guardrailCompliancePct}%</div></div>
           </div>
           <div class="card">
             <table>
-              <thead><tr><th>模式</th><th>平均 Tokens</th><th>精确率 (Precision)</th><th>召回率 (Recall)</th><th>平均耗时</th></tr></thead>
+              <thead><tr><th>模式（全部真实执行 + 记忆隔离）</th><th>平均 Tokens</th><th>精确率 (Precision)</th><th>召回率 (Recall)</th><th>平均耗时</th></tr></thead>
               <tbody>
-                <tr><td>Full 52 Tools</td><td>${rep.fullTools.avgTokens}</td><td>${rep.fullTools.avgToolPrecision}</td><td>${rep.fullTools.avgToolRecall}</td><td>${rep.fullTools.avgLatencyMs}ms</td></tr>
+                <tr><td>Full 52 Tools (topK=52)</td><td>${rep.fullTools.avgTokens}</td><td>${rep.fullTools.avgToolPrecision}</td><td>${rep.fullTools.avgToolRecall}</td><td>${rep.fullTools.avgLatencyMs}ms</td></tr>
                 <tr><td><strong>Hybrid Tool RAG (Top-8)</strong></td><td><strong>${rep.toolRag.avgTokens}</strong></td><td><strong>${rep.toolRag.avgToolPrecision}</strong></td><td><strong>${rep.toolRag.avgToolRecall}</strong></td><td><strong>${rep.toolRag.avgLatencyMs}ms</strong></td></tr>
               </tbody>
             </table>
           </div>
         `;
-      } finally { btn.disabled = false; btn.textContent = '运行 30 用例对比评测'; }
+      } finally { btn.disabled = false; btn.textContent = '③ 30 用例真对比评测'; }
     };
 
     // ===== CC-Switch Style Multi-Site / Relay Model Hub =====
