@@ -96,10 +96,19 @@ public class AgentOrchestrator {
             int topK,
             boolean disableMemoryRecall,
             boolean disableMemoryWrite,
+            boolean dryRunWrites,
             LlmRoutingConfig llmRouting
     ) {
+        public RunOptions(int topK, boolean disableMemoryRecall, boolean disableMemoryWrite, LlmRoutingConfig llmRouting) {
+            this(topK, disableMemoryRecall, disableMemoryWrite, false, llmRouting);
+        }
+
         public static RunOptions defaults(LlmRoutingConfig routing) {
-            return new RunOptions(DEFAULT_TOP_K_TOOLS, false, false, routing);
+            return new RunOptions(DEFAULT_TOP_K_TOOLS, false, false, false, routing);
+        }
+
+        public static RunOptions evalIsolated(int topK, LlmRoutingConfig routing) {
+            return new RunOptions(topK, true, true, true, routing);
         }
     }
 
@@ -164,6 +173,12 @@ public class AgentOrchestrator {
 
         GraphState state = new GraphState(runId, incidentId, serviceName, alertMessage);
         state.addMessage("user", alertMessage);
+        state.setRunConfig(Map.of(
+                "topK", safeOpts.topK(),
+                "disableMemoryRecall", safeOpts.disableMemoryRecall(),
+                "disableMemoryWrite", safeOpts.disableMemoryWrite(),
+                "dryRunWrites", safeOpts.dryRunWrites()
+        ));
         runs.put(runId, state);
         runSeenCalls.put(runId, ConcurrentHashMap.newKeySet());
         runOptionsMap.put(runId, safeOpts);
@@ -376,7 +391,8 @@ public class AgentOrchestrator {
     }
 
     private ToolExecutionResult executeProtectedWrite(String callId, ApprovalRequest approval) {
-        return durableWriteToolExecutor.executeProtectedWrite(callId, approval);
+        RunOptions opts = runOptionsMap.getOrDefault(approval.runId(), RunOptions.defaults(null));
+        return durableWriteToolExecutor.executeProtectedWrite(callId, approval, opts.dryRunWrites());
     }
 
     private void continueLoop(GraphState state) {
@@ -600,6 +616,14 @@ public class AgentOrchestrator {
                 seen.add(obs.toolName() + ":rehydrated-" + obs.callId());
             }
             runSeenCalls.put(runId, seen);
+            if (!runOptionsMap.containsKey(runId) && state.getRunConfig() != null && !state.getRunConfig().isEmpty()) {
+                Map<String, Object> cfg = state.getRunConfig();
+                int topK = cfg.get("topK") instanceof Number num ? num.intValue() : DEFAULT_TOP_K_TOOLS;
+                boolean disableRecall = Boolean.TRUE.equals(cfg.get("disableMemoryRecall"));
+                boolean disableWrite = Boolean.TRUE.equals(cfg.get("disableMemoryWrite"));
+                boolean dryRunWrites = Boolean.TRUE.equals(cfg.get("dryRunWrites"));
+                runOptionsMap.put(runId, new RunOptions(topK, disableRecall, disableWrite, dryRunWrites, null));
+            }
             log.info("Rehydrated GraphState from DB checkpoint for runId={}, status={}, step={}",
                     runId, state.getStatus(), state.getStepCount());
         });

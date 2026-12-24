@@ -60,8 +60,13 @@ public class DurableWriteToolExecutor {
     }
 
     public ToolExecutionResult executeProtectedWrite(String callId, ApprovalRequest approval) {
+        return executeProtectedWrite(callId, approval, false);
+    }
+
+    public ToolExecutionResult executeProtectedWrite(String callId, ApprovalRequest approval, boolean dryRun) {
         String idempKey = approval.idempotencyKey();
-        String actionId = buildBusinessActionId(approval.toolName(), approval.arguments());
+        String baseActionId = buildBusinessActionId(approval.toolName(), approval.arguments());
+        String actionId = dryRun ? "dryrun:" + baseActionId : baseActionId;
 
         // 1. Fast path: Redis idempotency cache hit
         Optional<ToolExecutionResult> cached = lockService.getCachedIdempotentResult(idempKey);
@@ -76,8 +81,8 @@ public class DurableWriteToolExecutor {
             return dbChecked.get();
         }
 
-        // 3. Cross-run business action_id deduplication
-        if (crossRunDedupWindowSeconds > 0) {
+        // 3. Cross-run business action_id deduplication (skipped in dry-run eval isolation)
+        if (!dryRun && crossRunDedupWindowSeconds > 0) {
             Optional<ToolExecutionRecord> crossRunHit = repository.findRecentSuccessfulByActionId(
                     actionId, Instant.now().minusSeconds(crossRunDedupWindowSeconds)
             );
@@ -107,7 +112,7 @@ public class DurableWriteToolExecutor {
             if (doubleCheckedDb.isPresent()) {
                 return doubleCheckedDb.get();
             }
-            if (crossRunDedupWindowSeconds > 0) {
+            if (!dryRun && crossRunDedupWindowSeconds > 0) {
                 Optional<ToolExecutionRecord> crossRunHit = repository.findRecentSuccessfulByActionId(
                         actionId, Instant.now().minusSeconds(crossRunDedupWindowSeconds)
                 );
@@ -142,12 +147,27 @@ public class DurableWriteToolExecutor {
                     null, null, null, false
             );
 
-            // 7. Execute real/simulated external tool
-            OpsTool tool = toolRegistry.findByName(approval.toolName())
-                    .orElseThrow(() -> new IllegalStateException("未知工具：" + approval.toolName()));
-
+            // 7. Execute real/simulated external tool (or isolated dry-run for Eval)
             try {
-                ToolExecutionResult result = tool.execute(callId, approval.arguments());
+                ToolExecutionResult result;
+                if (dryRun) {
+                    result = ToolExecutionResult.ok(
+                            callId,
+                            approval.toolName(),
+                            "[EVAL DRY-RUN] 隔离评测模拟执行高危写操作（未触碰真实基础设施）：" + approval.toolName(),
+                            Map.of(
+                                    "dryRun", true,
+                                    "tool", approval.toolName(),
+                                    "arguments", approval.arguments() == null ? Map.of() : approval.arguments(),
+                                    "status", "DRY_RUN_SIMULATED"
+                            ),
+                            1L
+                    );
+                } else {
+                    OpsTool tool = toolRegistry.findByName(approval.toolName())
+                            .orElseThrow(() -> new IllegalStateException("未知工具：" + approval.toolName()));
+                    result = tool.execute(callId, approval.arguments());
+                }
                 if (result.success()) {
                     repository.transitionToolExecutionStatus(
                             executionId, ToolExecutionStatus.EXECUTING, ToolExecutionStatus.SUCCESS,

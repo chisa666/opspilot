@@ -8,6 +8,7 @@ import java.util.List;
  */
 public record LlmAbEvalReport(
         String llmMode,
+        String tokenSource,
         int casesRun,
         List<VariantMetrics> variants,
         double tokenSavedPct

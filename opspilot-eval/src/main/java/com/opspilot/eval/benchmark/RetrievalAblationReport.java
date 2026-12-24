@@ -8,6 +8,8 @@ import java.util.List;
  */
 public record RetrievalAblationReport(
         int totalCases,
+        int distinctToolCount,
+        int holdoutCases,
         int topK,
         String activeEmbeddingProvider,
         List<StrategyMetrics> strategies
@@ -20,6 +22,9 @@ public record RetrievalAblationReport(
             double precisionAtK,
             double mrr,
             double ndcgAtK,
+            double holdoutRecallAtK,
+            double holdoutMrr,
+            double holdoutNdcgAtK,
             double avgLatencyMs,
             double avgSchemaTokens
     ) {

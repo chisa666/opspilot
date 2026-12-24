@@ -7,10 +7,20 @@ import com.opspilot.eval.model.EvalSummary;
  */
 public record EvalComparisonReport(
         int totalCases,
+        String llmMode,
+        String tokenSource,
         EvalSummary fullTools,
         EvalSummary toolRag,
         double tokenSavedPct,
         double precisionGain,
-        double guardrailCompliancePct
+        double guardrailCompliancePct,
+        GuardrailMetrics guardrailMetrics
 ) {
+    public record GuardrailMetrics(
+            double approvalTriggerRate,
+            double rejectionZeroWriteRate,
+            double remediationToolAccuracy,
+            double recoverySuccessRate
+    ) {
+    }
 }

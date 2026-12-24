@@ -29,8 +29,20 @@ public class HybridToolRouter {
     private static final double BM25_B = 0.75;
     private static final double RRF_K = 60.0;
     private static final int DEFAULT_TOP_K = 8;
+    private static final List<String> FIXED_TOP_8_TOOLS = List.of(
+            "query_metrics",
+            "query_error_logs",
+            "list_deployments",
+            "query_slow_sql",
+            "rollback_release",
+            "update_rate_limit",
+            "query_redis_hotkeys",
+            "query_thread_pool_stats"
+    );
 
     public enum RetrievalStrategy {
+        FIXED_TOP_8,
+        RULES_ONLY,
         BM25_ONLY,
         VECTOR_ONLY,
         HYBRID_LINEAR,
@@ -134,7 +146,9 @@ public class HybridToolRouter {
         double maxBm25 = 0.0;
 
         float[] queryVec = null;
-        if (strategy != RetrievalStrategy.BM25_ONLY) {
+        if (strategy != RetrievalStrategy.BM25_ONLY
+                && strategy != RetrievalStrategy.FIXED_TOP_8
+                && strategy != RetrievalStrategy.RULES_ONLY) {
             queryVec = activeProvider.embed(safeQuery);
             // Prevent cross-vector-space cosine mismatch if provider recovered from fallback after startup
             if (customDocVectors == null && activeProvider == this.embeddingProvider) {
@@ -215,15 +229,47 @@ public class HybridToolRouter {
         scored.sort(Comparator.comparingDouble(ToolRouteResult.ScoredTool::rrfScore).reversed());
 
         Set<String> chosenNames = new LinkedHashSet<>();
-        for (ToolRouteResult.ScoredTool s : scored) {
-            if (chosenNames.size() >= topK) {
-                break;
+        if (strategy == RetrievalStrategy.FIXED_TOP_8) {
+            for (String name : FIXED_TOP_8_TOOLS) {
+                if (chosenNames.size() >= topK) {
+                    break;
+                }
+                if (byName.containsKey(name)) {
+                    chosenNames.add(name);
+                }
             }
-            chosenNames.add(s.toolName());
-        }
+            for (IndexedTool t : index) {
+                if (chosenNames.size() >= topK) {
+                    break;
+                }
+                chosenNames.add(t.descriptor().name());
+            }
+        } else if (strategy == RetrievalStrategy.RULES_ONLY) {
+            for (String name : collectRuleCandidates(safeQuery)) {
+                if (chosenNames.size() >= topK) {
+                    break;
+                }
+                if (byName.containsKey(name)) {
+                    chosenNames.add(name);
+                }
+            }
+            for (IndexedTool t : index) {
+                if (chosenNames.size() >= topK) {
+                    break;
+                }
+                chosenNames.add(t.descriptor().name());
+            }
+        } else {
+            for (ToolRouteResult.ScoredTool s : scored) {
+                if (chosenNames.size() >= topK) {
+                    break;
+                }
+                chosenNames.add(s.toolName());
+            }
 
-        if (strategy == RetrievalStrategy.HYBRID_RRF_WITH_RULES && topK >= 6 && topK < index.size()) {
-            ensureCoreCoverage(safeQuery, chosenNames, topK);
+            if (strategy == RetrievalStrategy.HYBRID_RRF_WITH_RULES && topK >= 6 && topK < index.size()) {
+                ensureCoreCoverage(safeQuery, chosenNames, topK);
+            }
         }
 
         List<ToolDescriptor> selected = new ArrayList<>(chosenNames.size());
@@ -257,7 +303,7 @@ public class HybridToolRouter {
         );
     }
 
-    private void ensureCoreCoverage(String query, Set<String> chosenNames, int topK) {
+    private List<String> collectRuleCandidates(String query) {
         String lower = query.toLowerCase();
         List<String> mustConsider = new ArrayList<>();
         mustConsider.add("query_metrics");
@@ -305,6 +351,11 @@ public class HybridToolRouter {
             mustConsider.add("query_thread_pool_stats");
             mustConsider.add("toggle_circuit_breaker");
         }
+        return mustConsider;
+    }
+
+    private void ensureCoreCoverage(String query, Set<String> chosenNames, int topK) {
+        List<String> mustConsider = collectRuleCandidates(query);
 
         List<String> list = new ArrayList<>(chosenNames);
         for (String candidate : mustConsider) {

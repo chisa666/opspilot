@@ -23,6 +23,7 @@ public class GraphState {
     private List<Map<String, String>> messages = new ArrayList<>();
     private List<String> selectedTools = new ArrayList<>();
     private Map<String, Object> routingMetrics = new LinkedHashMap<>();
+    private Map<String, Object> runConfig = new LinkedHashMap<>();
     private List<ToolExecutionResult> toolObservations = new ArrayList<>();
     private List<IncidentMemory> recalledMemories = new ArrayList<>();
     private ApprovalRequest pendingApproval;
@@ -172,6 +173,15 @@ public class GraphState {
 
     public void setRoutingMetrics(Map<String, Object> routingMetrics) {
         this.routingMetrics = routingMetrics == null ? new LinkedHashMap<>() : new LinkedHashMap<>(routingMetrics);
+        this.updatedAt = Instant.now();
+    }
+
+    public Map<String, Object> getRunConfig() {
+        return Collections.unmodifiableMap(runConfig);
+    }
+
+    public void setRunConfig(Map<String, Object> runConfig) {
+        this.runConfig = runConfig == null ? new LinkedHashMap<>() : new LinkedHashMap<>(runConfig);
         this.updatedAt = Instant.now();
     }
 

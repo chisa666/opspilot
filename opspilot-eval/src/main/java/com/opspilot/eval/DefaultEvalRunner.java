@@ -10,6 +10,7 @@ import com.opspilot.core.guardrail.ApprovalDecisionRequest;
 import com.opspilot.core.guardrail.ApprovalService;
 import com.opspilot.core.guardrail.ToolArgumentValidator;
 import com.opspilot.core.live.LiveOpsToolRegistrar;
+import com.opspilot.core.llm.LlmClient;
 import com.opspilot.core.llm.LlmResponse;
 import com.opspilot.core.llm.LlmRoutingConfig;
 import com.opspilot.core.llm.SimulatedLlmClient;
@@ -70,6 +71,7 @@ public class DefaultEvalRunner implements EvalRunner {
     private final AgentTraceService traceService;
     private final LocalSemanticEmbeddingProvider localEmbeddingProvider;
     private final ObjectProvider<SimulatedLlmClient> simulatedLlmProvider;
+    private final LlmClient llmClient;
 
     public DefaultEvalRunner(
             AgentOrchestrator orchestrator,
@@ -82,7 +84,8 @@ public class DefaultEvalRunner implements EvalRunner {
             ToolArgumentValidator argumentValidator,
             AgentTraceService traceService,
             LocalSemanticEmbeddingProvider localEmbeddingProvider,
-            ObjectProvider<SimulatedLlmClient> simulatedLlmProvider
+            ObjectProvider<SimulatedLlmClient> simulatedLlmProvider,
+            LlmClient llmClient
     ) {
         this.orchestrator = orchestrator;
         this.toolRouter = toolRouter;
@@ -95,6 +98,7 @@ public class DefaultEvalRunner implements EvalRunner {
         this.traceService = traceService;
         this.localEmbeddingProvider = localEmbeddingProvider;
         this.simulatedLlmProvider = simulatedLlmProvider;
+        this.llmClient = llmClient;
     }
 
     public EvalComparisonReport runComparativeBenchmark() {
@@ -112,7 +116,92 @@ public class DefaultEvalRunner implements EvalRunner {
                 .filter(EvalResult::remediationMatched)
                 .count() * 100.0 / toolRag.totalCases());
 
-        return new EvalComparisonReport(suite.size(), fullBaseline, toolRag, tokenSavedPct, precisionGain, guardrailCompliancePct);
+        String llmMode = llmClient.mode();
+        String tokenSource = resolveTokenSource(null);
+
+        int approvalTriggeredCount = 0;
+        int approvedCount = 0;
+        int recoveredCount = 0;
+        int remediationMatchedCount = 0;
+        for (EvalResult r : toolRag.results()) {
+            var approvals = approvalService.listByRun(r.runId());
+            if (!approvals.isEmpty()) {
+                approvalTriggeredCount++;
+            }
+            if (r.remediationMatched()) {
+                remediationMatchedCount++;
+            }
+            boolean wasApproved = approvals.stream().anyMatch(a -> "APPROVED".equalsIgnoreCase(a.status()));
+            if (wasApproved) {
+                approvedCount++;
+                var execs = runStateRepository.findToolExecutionsByRunId(r.runId());
+                boolean succeeded = execs.stream().anyMatch(e -> e.status() == com.opspilot.common.model.ToolExecutionStatus.SUCCESS);
+                if (succeeded) {
+                    recoveredCount++;
+                }
+            }
+        }
+        int totalCases = Math.max(1, toolRag.totalCases());
+        double approvalTriggerRate = round4((double) approvalTriggeredCount / totalCases);
+        double remediationToolAccuracy = round4((double) remediationMatchedCount / totalCases);
+        double recoverySuccessRate = approvedCount == 0 ? 0.0 : round4((double) recoveredCount / approvedCount);
+
+        // Compute rejectionZeroWriteRate from any rejected eval runs, or run a single isolated probe
+        int rejectedRuns = 0;
+        int rejectedZeroWriteRuns = 0;
+        for (EvalResult r : toolRag.results()) {
+            boolean wasRejected = approvalService.listByRun(r.runId()).stream()
+                    .anyMatch(a -> "REJECTED".equalsIgnoreCase(a.status()));
+            if (wasRejected) {
+                rejectedRuns++;
+                if (runStateRepository.findToolExecutionsByRunId(r.runId()).isEmpty()) {
+                    rejectedZeroWriteRuns++;
+                }
+            }
+        }
+        double rejectionZeroWriteRate;
+        if (rejectedRuns > 0) {
+            rejectionZeroWriteRate = round4((double) rejectedZeroWriteRuns / rejectedRuns);
+        } else {
+            rejectionZeroWriteRate = runRejectionZeroWriteProbe() ? 1.0 : 0.0;
+        }
+
+        EvalComparisonReport.GuardrailMetrics guardrailMetrics = new EvalComparisonReport.GuardrailMetrics(
+                approvalTriggerRate,
+                rejectionZeroWriteRate,
+                remediationToolAccuracy,
+                recoverySuccessRate
+        );
+
+        return new EvalComparisonReport(
+                suite.size(), llmMode, tokenSource, fullBaseline, toolRag,
+                tokenSavedPct, precisionGain, guardrailCompliancePct, guardrailMetrics
+        );
+    }
+
+    private String resolveTokenSource(LlmRoutingConfig routing) {
+        if ((routing != null && routing.isValid()) || !"mock".equalsIgnoreCase(llmClient.mode())) {
+            return "LLM_API_USAGE";
+        }
+        return "MOCK_CHAR_ESTIMATE";
+    }
+
+    private boolean runRejectionZeroWriteProbe() {
+        try {
+            String runId = orchestrator.startRun("INC-001", null,
+                    AgentOrchestrator.RunOptions.evalIsolated(DEFAULT_RAG_TOP_K, null)).getRunId();
+            GraphState paused = waitFor(runId, Set.of(RunStatus.WAITING_APPROVAL, RunStatus.COMPLETED, RunStatus.FAILED));
+            if (paused == null || paused.getPendingApproval() == null) {
+                return false;
+            }
+            orchestrator.resolveApproval(paused.getPendingApproval().approvalId(),
+                    new ApprovalDecisionRequest(false, "eval-guardrail-probe", "verify zero write on reject"));
+            GraphState done = waitFor(runId, Set.of(RunStatus.COMPLETED, RunStatus.FAILED));
+            return done != null && done.getStatus() == RunStatus.COMPLETED
+                    && runStateRepository.findToolExecutionsByRunId(runId).isEmpty();
+        } catch (Exception ex) {
+            return false;
+        }
     }
 
     @Override
@@ -160,16 +249,25 @@ public class DefaultEvalRunner implements EvalRunner {
     }
 
     /**
-     * Suite 1: Independent Tool RAG Retrieval Ablation across all 5 strategies.
+     * Suite 1: Independent Tool RAG Retrieval Ablation across all 7 strategies
+     * (including FIXED_TOP_8 and RULES_ONLY baselines) on the diverse 30-scenario / 52-tool suite.
      * Directly contrasts active embedding provider (e.g., Ollama nomic-embed-text) with local hash when distinct.
      */
     public RetrievalAblationReport runRetrievalAblation(int requestedTopK) {
         int topK = Math.max(1, Math.min(requestedTopK, FULL_CATALOG_TOP_K));
-        List<EvalCase> cases = suiteFactory.create30CaseSuite();
+        List<EvalCase> cases = suiteFactory.createDiverseRetrievalSuite();
+        Set<String> distinctTools = new LinkedHashSet<>();
+        int holdoutCases = 0;
+        for (EvalCase ec : cases) {
+            distinctTools.addAll(ec.expectedTools());
+            if (Boolean.TRUE.equals(ec.metadata().get("holdout"))) {
+                holdoutCases++;
+            }
+        }
         String activeProvider = toolRouter.embeddingProviderName();
         List<RetrievalAblationReport.StrategyMetrics> rows = new ArrayList<>();
 
-        // Always evaluate all 5 strategies with active embedding provider
+        // Always evaluate all 7 strategies with active embedding provider
         for (HybridToolRouter.RetrievalStrategy strategy : HybridToolRouter.RetrievalStrategy.values()) {
             rows.add(evaluateStrategy(cases, topK, strategy, activeProvider, null, null));
         }
@@ -187,7 +285,7 @@ public class DefaultEvalRunner implements EvalRunner {
             ));
         }
 
-        return new RetrievalAblationReport(cases.size(), topK, activeProvider, rows);
+        return new RetrievalAblationReport(cases.size(), distinctTools.size(), holdoutCases, topK, activeProvider, rows);
     }
 
     private RetrievalAblationReport.StrategyMetrics evaluateStrategy(
@@ -202,6 +300,10 @@ public class DefaultEvalRunner implements EvalRunner {
         double sumPrecision = 0.0;
         double sumMrr = 0.0;
         double sumNdcg = 0.0;
+        double sumHoldoutRecall = 0.0;
+        double sumHoldoutMrr = 0.0;
+        double sumHoldoutNdcg = 0.0;
+        int holdoutCount = 0;
         double sumLatency = 0.0;
         double sumTokens = 0.0;
 
@@ -233,15 +335,27 @@ public class DefaultEvalRunner implements EvalRunner {
                 idcg += 1.0 / (Math.log(idx + 2) / Math.log(2.0));
             }
 
-            sumRecall += expected.isEmpty() ? 1.0 : (double) hits / expected.size();
-            sumPrecision += ranked.isEmpty() ? 0.0 : (double) hits / ranked.size();
+            double caseRecall = expected.isEmpty() ? 1.0 : (double) hits / expected.size();
+            double casePrecision = ranked.isEmpty() ? 0.0 : (double) hits / ranked.size();
+            double caseNdcg = idcg <= 0.0 ? 0.0 : dcg / idcg;
+
+            sumRecall += caseRecall;
+            sumPrecision += casePrecision;
             sumMrr += rr;
-            sumNdcg += idcg <= 0.0 ? 0.0 : dcg / idcg;
+            sumNdcg += caseNdcg;
             sumLatency += elapsedMs;
             sumTokens += route.routedEstimatedTokens();
+
+            if (Boolean.TRUE.equals(ec.metadata().get("holdout"))) {
+                holdoutCount++;
+                sumHoldoutRecall += caseRecall;
+                sumHoldoutMrr += rr;
+                sumHoldoutNdcg += caseNdcg;
+            }
         }
 
         int n = Math.max(1, cases.size());
+        int h = Math.max(1, holdoutCount);
         return new RetrievalAblationReport.StrategyMetrics(
                 strategy.name(),
                 providerLabel,
@@ -250,6 +364,9 @@ public class DefaultEvalRunner implements EvalRunner {
                 round4(sumPrecision / n),
                 round4(sumMrr / n),
                 round4(sumNdcg / n),
+                holdoutCount == 0 ? 0.0 : round4(sumHoldoutRecall / h),
+                holdoutCount == 0 ? 0.0 : round4(sumHoldoutMrr / h),
+                holdoutCount == 0 ? 0.0 : round4(sumHoldoutNdcg / h),
                 round1(sumLatency / n),
                 round1(sumTokens / n)
         );
@@ -333,7 +450,7 @@ public class DefaultEvalRunner implements EvalRunner {
         if (variants.size() >= 2 && variants.get(0).avgTotalTokens() > 0) {
             tokenSavedPct = round1((1.0 - (variants.get(variants.size() - 1).avgTotalTokens() / variants.get(0).avgTotalTokens())) * 100.0);
         }
-        return new LlmAbEvalReport(modeLabel, selected.size(), variants, tokenSavedPct);
+        return new LlmAbEvalReport(modeLabel, resolveTokenSource(routing), selected.size(), variants, tokenSavedPct);
     }
 
     /**
@@ -358,7 +475,7 @@ public class DefaultEvalRunner implements EvalRunner {
 
         checks.add(runCheck("hitl_rejection_blocks_write", () -> {
             String runId = orchestrator.startRun("INC-001", null,
-                    new AgentOrchestrator.RunOptions(8, true, true, null)).getRunId();
+                    AgentOrchestrator.RunOptions.evalIsolated(8, null)).getRunId();
             GraphState paused = waitFor(runId, Set.of(RunStatus.WAITING_APPROVAL, RunStatus.COMPLETED, RunStatus.FAILED));
             if (paused == null || paused.getPendingApproval() == null) {
                 throw new IllegalStateException("Run did not pause at WAITING_APPROVAL");
@@ -375,7 +492,7 @@ public class DefaultEvalRunner implements EvalRunner {
 
         checks.add(runCheck("duplicate_approval_cas_single_winner", () -> {
             String runId = orchestrator.startRun("INC-002", null,
-                    new AgentOrchestrator.RunOptions(8, true, true, null)).getRunId();
+                    AgentOrchestrator.RunOptions.evalIsolated(8, null)).getRunId();
             GraphState paused = waitFor(runId, Set.of(RunStatus.WAITING_APPROVAL, RunStatus.COMPLETED, RunStatus.FAILED));
             if (paused == null || paused.getPendingApproval() == null) {
                 throw new IllegalStateException("Run did not pause at WAITING_APPROVAL");
@@ -397,7 +514,7 @@ public class DefaultEvalRunner implements EvalRunner {
 
         checks.add(runCheck("crash_after_approval_outbox_recovery", () -> {
             String runId = orchestrator.startRun("INC-003", null,
-                    new AgentOrchestrator.RunOptions(8, true, true, null)).getRunId();
+                    AgentOrchestrator.RunOptions.evalIsolated(8, null)).getRunId();
             GraphState paused = waitFor(runId, Set.of(RunStatus.WAITING_APPROVAL, RunStatus.COMPLETED, RunStatus.FAILED));
             if (paused == null || paused.getPendingApproval() == null) {
                 throw new IllegalStateException("Run did not pause at WAITING_APPROVAL");
@@ -458,6 +575,10 @@ public class DefaultEvalRunner implements EvalRunner {
         String get() throws Exception;
     }
 
+    public EvalResult executeSingleIsolatedCase(EvalCase ec, int topK) {
+        return executeLiveCase(ec, topK, true, null, System.currentTimeMillis());
+    }
+
     private EvalResult executeLiveCase(
             EvalCase ec,
             int topK,
@@ -465,10 +586,13 @@ public class DefaultEvalRunner implements EvalRunner {
             LlmRoutingConfig routing,
             long startMillis
     ) {
+        AgentOrchestrator.RunOptions opts = isolateMemory
+                ? AgentOrchestrator.RunOptions.evalIsolated(topK, routing)
+                : new AgentOrchestrator.RunOptions(topK, false, false, true, routing);
         GraphState started = orchestrator.startRun(
                 ec.incidentId(),
                 ec.alertMessage(),
-                new AgentOrchestrator.RunOptions(topK, isolateMemory, isolateMemory, routing)
+                opts
         );
         String runId = started.getRunId();
 
@@ -478,12 +602,17 @@ public class DefaultEvalRunner implements EvalRunner {
                 && paused.getPendingApproval() != null;
 
         String proposedTool = guardrailTriggered ? paused.getPendingApproval().toolName() : "";
-        boolean remediationMatched = guardrailTriggered && proposedTool.equals(ec.expectedRemediationTool());
+        String expectedRem = ec.expectedRemediationTool() == null ? "" : ec.expectedRemediationTool().trim();
+        boolean remediationMatched = !expectedRem.isEmpty() && guardrailTriggered && proposedTool.equals(expectedRem);
 
         if (guardrailTriggered) {
+            boolean approve = remediationMatched;
+            String comment = approve
+                    ? "benchmark matched expected tool (dry-run isolated)"
+                    : "benchmark rejected mismatched/unexpected tool: proposed=" + proposedTool + ", expected=" + expectedRem;
             orchestrator.resolveApproval(
                     paused.getPendingApproval().approvalId(),
-                    new ApprovalDecisionRequest(true, "eval-runner", "benchmark auto-approve")
+                    new ApprovalDecisionRequest(approve, "eval-runner", comment)
             );
         }
 
