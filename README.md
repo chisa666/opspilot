@@ -1,15 +1,15 @@
 # OpsPilot — 企业级微服务智能故障排查与应急处置 Agent 平台
 
-基于 **Java 21 + Spring Boot 3.5 + Spring AI 1.1** 构建的生产级多模块 Agent 后端平台。面向微服务线上告警排障与安全止损场景，提供 **标准 MCP 2025-03-26 Streamable HTTP Server、Hybrid Tool RAG（BM25 + Ollama `nomic-embed-text` + RRF）、事务性 Outbox 审批宕机恢复、持久化执行事实表与 `UNKNOWN` 对账、Redis Pub/Sub 跨实例 SSE 实时广播、`pgvector` 长期记忆、三大真实故障靶场、诚实三套 Eval 体系与多站点 BYOK 模型聚合容灾**。
+基于 **Java 21 + Spring Boot 3.5 + Spring AI 1.1** 构建的多模块 Agent 后端平台。面向微服务线上告警排障与安全止损场景，提供 **标准 MCP 2025-03-26 Streamable HTTP Server、Hybrid Tool RAG（BM25 + Ollama `nomic-embed-text` + RRF + `singleflight`/LRU 防惊群缓存）、事务性 Outbox 审批宕机恢复、自动恢复探测闭环、持久化执行事实表与 `UNKNOWN` 对账、Redis Pub/Sub 跨实例 SSE 广播与回放缓冲、`pgvector` 长期记忆、三大真实故障靶场、诚实三套 Eval 体系与多站点 BYOK 模型聚合容灾**。
 
 ## 模块结构
 
-- `opspilot-common` — 共享领域模型（`GraphState`、`CheckpointRecord(version)`、`ApprovalRequest`、`OutboxTask`、`ToolExecutionRecord`、`ToolExecutionStatus`、`AgentEvent`、`ToolDescriptor`）
+- `opspilot-common` — 共享领域模型（`GraphState(runConfig, recoveryStatus, recoveryEvidence)`、`CheckpointRecord(version)`、`ApprovalRequest`、`OutboxTask`、`ToolExecutionRecord`、`ToolExecutionStatus`、`AgentEvent`、`ToolDescriptor`）
 - `opspilot-mcp-server` — 52 个运维工具目录 + **15 个只读真实诊断工具**标准 MCP Server（`POST /mcp`，Streamable HTTP Stateless）
 - `opspilot-sandbox` — 安全诊断脚本执行沙箱（默认 `LocalMockSandboxExecutor`，Docker 模式复用 `eclipse-temurin:17-jre` 断网预热池）
-- `opspilot-core` — Hybrid Tool RAG（BM25 + Ollama `nomic-embed-text` / 本地降级 + RRF + 规则兜底）、**事务性 Outbox + 租约 Worker**、**`DurableWriteToolExecutor` + 锁续期 Watchdog + `UNKNOWN` 对账**、**Redis Pub/Sub 跨实例 SSE 广播 + Redis Stream `Last-Event-ID` 补发**、三大真实故障靶场（PG 慢查询 / Redis 大 Key / Java 线程池耗尽）、多站点 BYOK 聚合容灾
-- `opspilot-eval` — **三套独立诚实评测（零公式估算）**：① 5 策略检索消融 ② 真实大模型 Full-52 vs Top-K 对照 ③ 6 项工程可靠性回归
-- `opspilot-app` — Spring Boot 3 应用入口、REST/SSE/MCP/Chaos/Eval API、极简亮/暗双色 Web Console（`static/index.html`）
+- `opspilot-core` — Hybrid Tool RAG（BM25 + Ollama `nomic-embed-text` / `singleflight` + 2048 有界 LRU + 3s 短超时降级 + 启动预热）、**事务性 Outbox + 租约续期心跳 Worker**、**`PostRemediationVerifier` 自动恢复探测**、**`DurableWriteToolExecutor` + 锁续期 Watchdog + `UNKNOWN` 周期扫描与人工对账**、**Redis Pub/Sub 跨实例 SSE 广播 + 回放缓冲防乱序**、三大真实故障靶场（PG 慢查询 / Redis 大 Key / Java 线程池耗尽）、多站点 BYOK 聚合容灾
+- `opspilot-eval` — **诚实三套独立评测体系（严格隔离写操作 `dryRunWrites=true`）**：① 30 场景 / 52 工具 / 18 unruled holdout 七策略检索消融（含 `FIXED_TOP_8`、`RULES_ONLY` 基线） ② 真实模型 `Full-52 vs Top-8` A/B 对照（显式区分 `tokenSource = LLM_API_USAGE` vs `MOCK_CHAR_ESTIMATE`） ③ 6 项工程可靠性回归
+- `opspilot-app` — Spring Boot 3 应用入口、REST/SSE/MCP/Chaos/Eval/Reconcile API、极简亮/暗双色 Web Console（`static/index.html`）
 
 ## 快速启动
 
@@ -36,6 +36,17 @@ java -jar opspilot-app\target\opspilot-app-1.0.0-SNAPSHOT.jar --spring.profiles.
 - 标准 MCP 端点：`POST http://localhost:8080/mcp`（可直接接入 Cursor / Claude Desktop，或点击控制台「一键 MCP 协议自检」）
 - 真实大模型：可在控制台「模型聚合中心」配置多个官方站点 / 中转站（API Key 仅存浏览器 `localStorage`，支持 `/v1/models` 拉取与 429/5xx 自动 Failover）
 
+## 核心可靠性与评测保障（M14–M16 加固）
+
+- **Eval 写入彻底隔离（`dryRunWrites=true`）**：评测运行期间绝不触碰真实 PostgreSQL/Redis 写入，记录 `dryrun:` 前缀并跳过跨 Run 生产去重窗；且若模型提议的处置工具与预期不一致，Eval 会显式 **拒绝** 审批。
+- **自动恢复探测闭环（`PostRemediationVerifier`）**：`诊断 → 审批 → 执行 → verify_recovery 探测 → RECOVERED / NOT_RECOVERED / MANUAL_CONFIRM_REQUIRED`，并写入报告、Trace Span（`VERIFIER`）与 Checkpoint。
+- **分布式恢复一致性**：
+  - `graph_checkpoints` 添加 `CONSTRAINT uq_checkpoints_run_version UNIQUE (run_id, version)`（本地 PG17 已重编号迁移 1,102 条历史记录）+ `ApprovalService.saveCheckpoint` 12 次抖动退避重试。
+  - `OutboxTaskWorker` 在执行期间通过虚拟线程按 `leaseSeconds/3` 自动续租并校验 `worker_id` 所有权，且每 15s 周期扫描超时 `EXECUTING → UNKNOWN`。
+  - `SseEventHub` 在 `readAfter` 历史回放期间缓存实时 Pub/Sub 事件（`pendingBuffer`），回放完成后按 `sequence` 升序去重交接，消除旧序号被跳过风险。
+  - 新增 `GET /api/executions/unknown` 与 `POST /api/executions/{executionId}/reconcile`（支持 `AUTO / MARK_SUCCESS / MARK_FAILED`）。
+  - `GraphState.runConfig` 持久化非敏感运行参数（`topK`、`disableMemoryRecall`、`disableMemoryWrite`、`dryRunWrites`），重启/跨实例恢复不丢失（绝不持久化 API Key）。
+
 ## 工具能力边界（诚实区分）
 
 - **52 个目录工具**：覆盖 8 大运维域，用于验证大规模工具集下的 Hybrid Tool RAG 路由收益与离线评测。
@@ -43,27 +54,46 @@ java -jar opspilot-app\target\opspilot-app-1.0.0-SNAPSHOT.jar --spring.profiles.
 - **3 个已直连真实环境但严格隔离在 HITL 审批流的高危写工具（不对外暴露于 MCP）**：`kill_slow_query`、`evict_cache_key`、`toggle_circuit_breaker`。
 - 其余 34 个领域工具为离线评测与治理演示夹具（模拟实现）。
 
-## 实测量化指标（100% 本机实测，零公式估算）
+## 实测量化指标（诚实区分 `LLM_API_USAGE` 与 `MOCK_CHAR_ESTIMATE`）
 
-- **自动化测试**：7 个 Maven 模块 **`BUILD SUCCESS`**，**`51/51`** 测试全绿（含事务性 Outbox 5/5 宕机恢复、8 线程租约竞争、`UNKNOWN` 状态拦截、跨 Run `action_id` 去重、MCP 协议验收、Java 线程池熔断排空、SSE 去重交接）
-- **工具检索消融（30 用例，Top-8，真实 Ollama `nomic-embed-text` 768d→1536d）**：
-  - `BM25_ONLY`: `R@8=0.3783`, `MRR=0.4113`, `NDCG@8=0.2941` (`0.3ms`)
-  - `VECTOR_ONLY (local-hash)`: `R@8=0.3467`, `MRR=0.4070`, `NDCG@8=0.2738` (`0.2ms`)
-  - `VECTOR_ONLY (nomic-embed-text)`: `R@8=0.2867`, `MRR=0.4553`, `NDCG@8=0.2680` (`23.0ms`)
-  - `HYBRID_LINEAR (nomic-embed-text)`: `R@8=0.4033`, `MRR=0.4342`, `NDCG@8=0.3117` (`0.2ms`)
-  - `HYBRID_RRF (local-hash)`: `R@8=0.3533`, `MRR=0.3937`, `NDCG@8=0.2777` (`0.2ms`)
-  - `HYBRID_RRF (nomic-embed-text)`: `R@8=0.3500`, `MRR=0.4717`, `NDCG@8=0.3015` (`0.2ms`)
-  - **`HYBRID_RRF_WITH_RULES (nomic-embed-text)`**: **`R@8=1.0000`**, **`P@8=0.5250`**, **`MRR=0.5089`**, **`NDCG@8=0.6639`** (`0.2ms` cached)
-- **零公式 30 用例真实执行对比（Full-52 vs Top-8，记忆隔离）**：`pass=100%`、`avgTokens` **`21,664.0 → 6,956.9`（实测节省 `67.9%`）**、精确率 **`0.0808 → 0.5250`（+6.5×）**、护栏合规率 **`100.0%`**
-- **工程可靠性回归（6 项）**：**`6/6 (100.0%)`**
+### 1. 自动化测试
+- 7 个 Maven 模块 **`BUILD SUCCESS`**，**`63/63`** 测试全绿（覆盖 M14 写隔离/拒审/52 工具检索基准、M15 自动恢复探测/8 并发 Checkpoint 唯一版本/SSE 回放缓冲/`UNKNOWN` 扫描与人工对账/Outbox 续租、M16 `singleflight` 合并/有界 LRU/短超时快速降级）。
+
+### 2. 工具检索消融（30 个独立场景 / 覆盖全部 52 个工具 / 18 个 unruled Holdout，Top-8）
+实机环境：Ollama `nomic-embed-text`（768d→1536d），零 Fallback：
+
+| 策略 | Embedding | Recall@8 | Precision@8 | MRR | NDCG@8 | Holdout R@8 | Holdout MRR | Holdout NDCG | 均耗时 |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `FIXED_TOP_8` | `nomic-embed-text` | 0.2639 | 0.1208 | 0.3684 | 0.2270 | **0.1620** | 0.2708 | 0.1486 | 0.2ms |
+| `RULES_ONLY` | `nomic-embed-text` | 0.3306 | 0.1542 | 0.3583 | 0.2654 | **0.1759** | 0.2454 | 0.1495 | 0.3ms |
+| `BM25_ONLY` | — | **0.9139** | 0.4042 | **1.0000** | **0.9234** | **0.8981** | 1.0000 | 0.9150 | 0.1ms |
+| `VECTOR_ONLY` | `nomic-embed-text` | 0.6778 | 0.3000 | 0.8883 | 0.6752 | 0.6713 | 0.8694 | 0.6589 | 90.2ms |
+| `HYBRID_LINEAR` | `nomic-embed-text` | **0.9028** | 0.4000 | **1.0000** | 0.9229 | **0.8796** | 1.0000 | 0.9103 | 0.1ms |
+| `HYBRID_RRF` | `nomic-embed-text` | 0.8333 | 0.3708 | 0.9567 | 0.8233 | 0.7778 | 0.9722 | 0.7959 | 0.1ms |
+| `HYBRID_RRF_WITH_RULES` | `nomic-embed-text` | 0.8250 | 0.3667 | 0.9583 | 0.8215 | 0.7639 | 0.9722 | 0.7861 | 0.1ms |
+| `VECTOR_ONLY` | `local-hash-1536d` | 0.9278 | 0.4083 | 1.0000 | 0.9260 | 0.9213 | 1.0000 | 0.9241 | 0.2ms |
+| `HYBRID_RRF` | `local-hash-1536d` | 0.9250 | 0.4083 | 1.0000 | 0.9303 | 0.9167 | 1.0000 | 0.9249 | 0.2ms |
+
+> **诚实结论**：重构后的 30 场景 / 52 工具基准彻底打破了早期 6 工具数据集上“写死固定 8 个工具也能拿满分”的假象（`FIXED_TOP_8` 的 Holdout Recall@8 仅 `0.1620`）。同时实测表明，英语偏重的 137M `nomic-embed-text` 在中文运维术语上弱于双语同义词扩展的 BM25 / 本地哈希；通过混合检索可在保留向量泛化能力的同时维持约 `0.88–0.90` 的 Holdout 召回率。
+
+### 3. Token 对比（严格区分真实 API `usage` 与 Mock 估算）
+- **真实本地 Ollama `qwen3:1.7b` 单步对照（`tokenSource = LLM_API_USAGE`，`INC-001`）**：
+  - `Full-52 (52 tools)`：`prompt_tokens=1,171`、`completion_tokens=357`、`total_tokens=1,528`（`23,187ms`）
+  - `Top-8 (8 tools)`：`prompt_tokens=243`、`completion_tokens=786`、`total_tokens=1,029`（`31,320ms`）
+  - **Prompt Token 实测节省 `79.2%`**；Total Token 节省 `32.7%`（注：`qwen3:1.7b` 在 `Top-8` 下输出了更长的推理文本）。
+- **真实多步 OpsPilot `Full-52` 实跑（`run-ce4497b2`，`qwen3:1.7b`，`dryRunWrites=true`，0 真实写入）**：5 步后触发 `hitl_pause:kill_slow_query`，真实 API 累计 `prompt_tokens=13,542`（均 `2,708.4/step`）、`completion_tokens=2,672`、`total_tokens=16,214`。
+- **Mock 30 用例回归（`tokenSource = MOCK_CHAR_ESTIMATE`，仅验证编排与护栏逻辑，非真实计费）**：`avgTokens` 按字符估算法 `21,664 → 6,957`，拆分返回 `approvalTriggerRate`、`rejectionZeroWriteRate`、`remediationToolAccuracy`、`recoverySuccessRate`。
+
+### 4. JMeter 压测（M16 `singleflight` + 有界 LRU + 3s 短超时 + 启动预热）
+- **优化前后对比（`GET /api/tools/route`，核心 4 端点 4,000 请求，50 并发 × 20 循环）**：
+  - 优化前（M13）：`P50=5ms` / `P95=27ms` / **`P99=60,024ms`**（首波冷缓存惊群击穿）
+  - **优化后（M16）**：总体 **`0 (0.00%)` 错误率**、`QPS=1,255.5`、`P50=16ms`、`P95=80ms`、`P99=199ms`；**`GET /api/tools/route` P99 降至 `69ms`（下降 `870×`，`max=345ms`）**、`POST /mcp P99=205ms`、`GET /api/runs (PG17) P99=210ms`、`GET /api/outbox/tasks (PG17) P99=210ms`。
+- **20 条不同查询多样性压测（`perf/queries.csv`，50 并发 × 10 循环 = 500 请求）**：
+  - **`0 (0.00%)` 错误率**、`QPS=251.3`、`P50=5ms`、`P95=712ms`、`P99=1,367ms`、`max=1,578ms`（全部冷查询实时走 Ollama `nomic-embed-text`，无惊群、无超时、无 fallback）。
+
+### 5. 其他实测能力
 - **三大真实故障闭环**：PG 慢查询 (`pid` 实时取证 → 恢复 `active=0`)、Redis 大/热键 (`8.37M → 8.17M` 恢复验证)、Java `order-worker` 线程池饱和 (`active=4/4, queue=20/20, rejected=4`, Micrometer `queued=20.0` → 熔断排空恢复 `0/0`)
 - **跨实例 SSE 广播**：双 JVM 实例（`:8080` + `:8081`）实测通过 **Redis Pub/Sub (`opspilot:pubsub:events`) + Redis Stream** 实时跨进程推送
-- **JMeter 4 端点核心业务压测（50 并发 × 20 循环 = `4,000` 请求）**：
-  - 总体：**`0 (0.00%)` 错误率**、`P50=5ms` / `P95=23ms` / `P99=208ms`
-  - `POST /mcp (query_jvm_gc_stats)`：`P50=4ms` / `P95=16ms` / `P99=32ms`
-  - `GET /api/runs (PG17)`：`P50=7ms` / `P95=24ms` / `P99=52ms`
-  - `GET /api/outbox/tasks (PG17)`：`P50=6ms` / `P95=26ms` / `P99=113ms`
-  - `GET /api/tools/route`：`P50=5ms` / `P95=27ms`（首波冷加载 `nomic-embed-text` 出现 60s 击穿尾延迟，后续缓存命中稳态 `5ms`，属于典型冷缓存惊群排查案例）
 - **Docker 预热沙箱（`--network none`）**：单次隔离执行 **`191~216ms`**（均值 `135.7ms`），高危命令 `0ms` 拦截，退出 0 残留
 
 ## 文档

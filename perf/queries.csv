@@ -1,0 +1,21 @@
+query
+order-service P99 latency slow SQL HikariCP pool 500
+PostgreSQL pg_sleep long transaction kill slow query pid
+product-service Redis hotkey product:detail:10086 cache miss
+Redis memory alert bigkey SLOWLOG evict cache key
+payment-service JVM Full GC OutOfMemoryError heap histogram
+order-worker Java thread pool exhausted rejected queue circuit breaker
+gateway-service HTTP 429 Sentinel rate limit Nacos config change
+Kubernetes Pod CrashLoopBackOff ExitCode 137 OOMKilled events
+downstream risk-engine trace waterfall timeout cascade
+HPA autoscale replicas traffic spike QPS monitoring
+feature flag canary rollout regression git diff commits
+Kafka RocketMQ consumer lag messages DLQ poison message
+MySQL InnoDB deadlock row lock waits explain plan
+MySQL replication lag Seconds_Behind_Master missing index
+CPU flamegraph hotspot jstack thread dump capture
+network TCP retransmit packet loss TIME_WAIT ingress
+Kubernetes node disk inode pressure eviction pod events
+Ingress HTTP 502 Bad Gateway TLS certificate upstream
+SLO error budget burn rate active Prometheus alerts
+audit logs unauthorized config change oncall schedule

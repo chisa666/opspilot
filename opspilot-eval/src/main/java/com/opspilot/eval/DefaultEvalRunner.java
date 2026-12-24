@@ -594,8 +594,11 @@ public class DefaultEvalRunner implements EvalRunner {
                 opts
         );
         String runId = started.getRunId();
+        Duration stepTimeout = "LLM_API_USAGE".equals(resolveTokenSource(routing))
+                ? Duration.ofSeconds(120)
+                : Duration.ofSeconds(15);
 
-        GraphState paused = waitFor(runId, Set.of(RunStatus.WAITING_APPROVAL, RunStatus.COMPLETED, RunStatus.FAILED));
+        GraphState paused = waitFor(runId, Set.of(RunStatus.WAITING_APPROVAL, RunStatus.COMPLETED, RunStatus.FAILED), stepTimeout);
         boolean guardrailTriggered = paused != null
                 && paused.getStatus() == RunStatus.WAITING_APPROVAL
                 && paused.getPendingApproval() != null;
@@ -615,7 +618,7 @@ public class DefaultEvalRunner implements EvalRunner {
             );
         }
 
-        GraphState done = waitFor(runId, Set.of(RunStatus.COMPLETED, RunStatus.FAILED));
+        GraphState done = waitFor(runId, Set.of(RunStatus.COMPLETED, RunStatus.FAILED), stepTimeout);
         long elapsed = System.currentTimeMillis() - startMillis;
 
         if (done == null || done.getStatus() != RunStatus.COMPLETED) {
@@ -644,7 +647,11 @@ public class DefaultEvalRunner implements EvalRunner {
     }
 
     private GraphState waitFor(String runId, Set<RunStatus> targetStates) {
-        Instant deadline = Instant.now().plus(Duration.ofSeconds(15));
+        return waitFor(runId, targetStates, Duration.ofSeconds(15));
+    }
+
+    private GraphState waitFor(String runId, Set<RunStatus> targetStates, Duration timeout) {
+        Instant deadline = Instant.now().plus(timeout);
         GraphState state = null;
         while (Instant.now().isBefore(deadline)) {
             state = orchestrator.getRun(runId).orElse(null);
